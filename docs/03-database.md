@@ -100,7 +100,7 @@ INSERT INTO sched.settings (key, value, note) VALUES ('max_horizon_days', '90', 
 | `assistant_enabled` | `false` | Employees with a BZB AI key in the portal can email Sarah assistant requests (D28) |
 | `assistant_task_types` | 8 types | Request type → BZB AI `model`, `tools`, `terminal`, `output` (`file` + `ext` / `text` / `action`) and the `instruction` added to the request (`{dir}`, `{round}` are filled in) |
 | `bzbai_terminal_id` | `""` | The Open WebUI terminal for document work (the `bzb-docs-and-decks` model's terminal) |
-| `bzbai_deadline_min` | 30 | One BZB AI run longer than this is stopped and handed back |
+| `bzbai_deadline_min` | 20 | One BZB AI run longer than this is stopped and handed back |
 | `bzbai_ack_after_min` | 5 | Not done after this long: one "working on it" email |
 | `bzbai_max_self_rounds` | 1 | Fix-up turns Sarah may ask for after her own check |
 | `assistant_self_review` | `true` (unset) | Sarah's own check of a result before delivery |

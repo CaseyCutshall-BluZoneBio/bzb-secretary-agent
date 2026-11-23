@@ -338,3 +338,14 @@ test('a runaway run stops after a bounded number of steps', () => {
   out = TK.step(out.T, [{ i: 0, kind: 'broker', res: { done: false, steps: [] } }]);
   assert.ok(out.final);
 });
+
+test('fixes from the first live tests: no workspace paths in the note, focused research rules, review on content only', () => {
+  assert.equal(TK.withoutPaths('Built the one-page Word memo "Sarah Test" at `/home/b1c04131/sarah/1/r1.docx` with exactly the two requested bullets.'),
+    'Built the one-page Word memo "Sarah Test" with exactly the two requested bullets.');
+  assert.equal(TK.withoutPaths('Saved to /home/a/sarah/2/r2.pptx, no warnings.'), 'Saved, no warnings.');
+  const T = TK.begin(claim());
+  const text = TK.startText({ ...T, data: { inputs: [] } });
+  assert.match(text, /at most a few focused searches/);
+  assert.match(text, /Do not look through my other chats, notes, channels or knowledge bases/);
+  assert.match(TK.reviewPrompt(T, '# x').system, /Judge the content only[\s\S]*never mention them/);
+});

@@ -119,24 +119,24 @@ INSERT INTO settings (key, value, note) VALUES
   ('assistant_enabled', 'false',
    'Employees can email Sarah assistant requests (reports, decks, lookups). Needs the employee''s BZB AI key in the portal.'),
   ('bzbai_terminal_id', '""', 'Open WebUI terminal used for document work (Workspace → the bzb-docs-and-decks model''s terminal).'),
-  ('bzbai_deadline_min', '30', 'Give up on one BZB AI run after this many minutes (the task goes back to the employee).'),
+  ('bzbai_deadline_min', '20', 'Give up on one BZB AI run after this many minutes (the task goes back to the employee).'),
   ('bzbai_ack_after_min', '5', 'If BZB AI hasn''t finished after this many minutes, tell the employee once that it''s in progress.'),
   ('bzbai_max_self_rounds', '1', 'How many times Sarah may send BZB AI her own fixes before delivering.'),
   ('task_idle_close_days', '7', 'A delivered task nobody replied to closes after this many days.'),
   ('task_max_attachment_mb', '20', 'Total size of attachments Sarah will pass to BZB AI for one request.'),
   ('assistant_task_types', $json${
     "document": {
-      "label": "Word document", "model": "bzb-docs-and-decks", "tools": [], "terminal": true,
+      "label": "Word document", "model": "bzb-docs-and-decks", "tools": ["sharepoint_search", "onedrive_search", "outlook_search"], "terminal": true,
       "output": "file", "ext": ["docx"], "source_ext": ["md"],
       "instruction": "Use the bzb-docx skill. Write the Markdown to {dir}/r{round}.md and build it so the Word file is {dir}/r{round}.docx."
     },
     "deck": {
-      "label": "PowerPoint deck", "model": "bzb-docs-and-decks", "tools": [], "terminal": true,
+      "label": "PowerPoint deck", "model": "bzb-docs-and-decks", "tools": ["sharepoint_search", "onedrive_search", "outlook_search"], "terminal": true,
       "output": "file", "ext": ["pptx"], "source_ext": ["md"],
       "instruction": "Use the bzb-pptx skill. Write the Markdown to {dir}/r{round}.md and build it so the deck is {dir}/r{round}.pptx."
     },
     "pdf": {
-      "label": "PDF", "model": "bzb-docs-and-decks", "tools": [], "terminal": true,
+      "label": "PDF", "model": "bzb-docs-and-decks", "tools": ["sharepoint_search", "onedrive_search", "outlook_search"], "terminal": true,
       "output": "file", "ext": ["pdf"], "source_ext": ["md"],
       "instruction": "Use the bzb-docx skill (or bzb-pdf to convert an existing file). Write any Markdown to {dir}/r{round}.md and save the PDF as {dir}/r{round}.pdf."
     },

@@ -265,3 +265,9 @@ test('resolvePerson: unique match by name words; ambiguous or unknown is unresol
   assert.equal(A.resolvePerson({ name: 'Zed', address: 'zed@z.com' }, known).person.address, 'zed@z.com');
   assert.equal(A.resolvePerson({ name: 'Zed', address: 'not an address' }, known).ok, false);
 });
+
+test('"send it to me": the requesting employee is never a proposed recipient (they\'re always on CC)', () => {
+  const brief = { ...BRIEF, recipients: [{ name: 'Casey', address: 'vic@bluzonebio.com' }, { name: 'Dana', address: null }] };
+  const { plan } = run(assistCtx(), { classify: llm(ASSIST_CLS), draft: llm(brief) });
+  assert.deepEqual(plan.task.set.recipients.map((r) => r.address), ['dana@acme-bio.com']);
+});

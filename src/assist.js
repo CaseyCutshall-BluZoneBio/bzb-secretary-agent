@@ -324,6 +324,9 @@ function finishBrief(S, resp) {
     const r = resolvePerson(p, known);
     if (r.ok) resolved.push(r.person); else unresolved.push(r.name);
   }
+  // "Send it to me": they're always on CC, so never a proposed recipient.
+  const self = [U.lower(emp.upn), U.employeeAddress(emp)];
+  for (let i = resolved.length - 1; i >= 0; i -= 1) if (self.includes(resolved[i].address)) resolved.splice(i, 1);
   const questions = [...b.questions];
   // Needed now only for an Outlook draft (its To line); otherwise asked when sending.
   if (b.type === 'outlook_draft' && unresolved.length) {
