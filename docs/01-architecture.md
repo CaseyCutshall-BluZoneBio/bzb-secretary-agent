@@ -8,7 +8,8 @@
 | App registration "BZB Scheduling Agent" | Entra + Exchange RBAC for Applications | App-only Graph token. Mail rights on Sarah's mailbox only. No calendar rights (optional temporary exception for Vic: `docs/02-m365-setup.md`) |
 | App registration "BZB Sarah Portal" | Entra, assignment required ("Sarah users" group) | Delegated sign-in: each employee consents to Sarah using **their own** calendar |
 | Portal + token broker | `sarah-portal` in the compose stack; UI public through Tailscale Funnel `:10000`, broker on the compose network only | Sign-in, calendar consent, settings, pause. The broker holds each employee's encrypted refresh token and makes their calendar calls for n8n (`docs/09-portal.md`) |
-| n8n (6 workflows) | BZB-AI-1 compose stack | Scheduling, retries, HTTP calls, error alerts |
+| n8n (8 workflows) | BZB-AI-1 compose stack | Scheduling, assistant tasks, retries, HTTP calls, error alerts |
+| BZB AI (Open WebUI) | Its own stack on BZB-AI-1 (`open-webui_default`) | Does the work of assistant tasks, as the employee, through the portal's broker (D28) |
 | `sched` schema | Postgres on BZB-AI-1 (own database + role) | All state, config, and invariants |
 | LiteLLM → local model | BZB-AI-1 | Classifies emails; chooses among legal times; writes email wording |
 | `src/` (JavaScript) | Inlined into n8n Code nodes at build time | Routing, slot picking, decisions, draft validation |
@@ -22,6 +23,8 @@
 | **Sarah · Executor** | every minute + on demand | `outbox_claim` → Graph calls (mail always app-only; holds and bookings through the broker for delegated employees) → `outbox_report` |
 | **Sarah · Timers** | every 15 min | `timer_events`: sweep stuck work, release holds, then follow-up / stall / reminder events → Processor |
 | **Sarah · Review** | webhook (tailnet only) | Shadow mode approve/reject: GET shows a confirm button, only the POST acts |
+| **Sarah · Tasks** | every minute | `task_claim_due` → **Task step** for each: start BZB AI, check on it, collect the result, Sarah's own check, deliver (`src/tasks.js`) |
+| **Sarah · Task step** | called per task | Loop: the engine asks for calls (portal broker / Graph / LLM / SQL), n8n makes them, the results go back, until `apply_plan` |
 | **Sarah · Errors** | any Sarah workflow fails | Emails the alert address from Sarah's mailbox |
 
 ## One email, end to end
@@ -128,6 +131,7 @@ Code finds every legal time and picks a default set. If there are more legal tim
 - A minimum gap of `hard_gap_min` on each side (`in_person_buffer_min` for in-person meetings).
 - Within working hours, and at least `min_notice_hours` ahead.
 - Fewer than `max_meetings_per_day` meetings that day.
+- Not on a date the employee or the client said to avoid (`threads.constraints.avoid_dates`, D27). The list lasts the whole thread and only grows, and every path checks it: each round, the closest-times fallback, a time the client proposes, and the re-check when an option is picked. Only the final booking, after the employee's YES, skips it.
 
 **Soft preferences.** Each candidate starts at a score of 100, then:
 
@@ -166,5 +170,52 @@ If there aren't enough clean slots:
 | `outbox` | Every side effect: status, attempts, draft id, approval token, result |
 | `portal_tokens` | Each delegated employee's encrypted MSAL token cache (`db/004_portal.sql`) |
 | `portal_sessions` | Portal sign-in sessions (hashed ids) |
+| `tasks`, `task_events` | Assistant tasks and their state history (`009`) |
+| `task_files` | Files BZB AI produced for a task (attached to emails; `.md` sources) |
+| `portal_bzbai_keys` | Each employee's encrypted BZB AI API key |
 
 `SELECT * FROM sched.status;` shows the threads at a glance.
+
+## Assistant tasks (D28, D29)
+
+```mermaid
+sequenceDiagram
+  participant V as Vic
+  participant S as Sarah (mailbox)
+  participant N as n8n
+  participant P as Portal broker
+  participant B as BZB AI (as Vic)
+  V->>S: "Turn the attached notes into a report, send it to everyone who was there"
+  N->>N: Processor: classify (assistant) → brief (model) → task NEW
+  N->>P: Tasks: workspace, Vic's calendar (the meeting's attendees)
+  N->>S: read the attachment (Graph)
+  N->>P: upload it, start the chat (Vic's key)
+  P->>B: chat + background run (bzbdoc, skills, tools)
+  N->>P: every minute: status … done → list, download r1.docx + r1.md
+  N->>N: Sarah's check (model) → maybe one fix-up turn
+  N->>V: "Here's the report (attached). Reply SEND IT and I'll send it to: …"
+  V->>S: "Move the action items up"
+  N->>P: next turn in the same chat → r2.docx → "version 2"
+  V->>S: "Send it"
+  N->>N: to the attendees, Vic on CC, file attached (external → shadow review)
+```
+
+```mermaid
+stateDiagram-v2
+  [*] --> NEW
+  [*] --> ASKING: Sarah needs an answer first
+  ASKING --> NEW: answered
+  NEW --> WORKING: BZB AI started
+  WORKING --> DELIVERED: result emailed to the employee
+  DELIVERED --> WORKING: changes requested
+  DELIVERED --> SENDING: "send it" (list as proposed)
+  DELIVERED --> CONFIRM_SEND: "send it" with a changed list
+  CONFIRM_SEND --> SENDING: confirmed
+  SENDING --> DONE
+  DELIVERED --> DONE: "thanks" / idle 7 days
+  WORKING --> NEEDS_HUMAN: deadline, no file, key refused
+  NEEDS_HUMAN --> WORKING: changes requested
+  NEW --> CANCELLED
+  WORKING --> CANCELLED
+  DELIVERED --> CANCELLED
+```

@@ -203,6 +203,7 @@ function candidates(p) {
   const { first, totalDays } = W;
   const exclude = new Set((p.excludeStarts || []).map((x) => DateTime.fromISO(x, { setZone: true }).toMillis()));
   const days = (c.days_of_week || []).map(lower).filter((d) => DAY_KEYS.includes(d));
+  const avoid = new Set(p.avoidDates || []);
 
   const out = [];
   for (let i = 0; i < totalDays; i++) {
@@ -211,6 +212,7 @@ function candidates(p) {
     if (c.earliest_date && iso < c.earliest_date) continue;
     if (c.latest_date && iso > c.latest_date) break;
     if (days.length && !days.includes(DAY_KEYS[day.weekday - 1])) continue;
+    if (avoid.has(iso)) continue;
     const w = workingWindow(P.emp, day);
     if (!w) continue;
     for (let t = w.start; t.toMillis() + P.durMs <= w.end.toMillis(); t = t.plus({ milliseconds: step })) {
@@ -346,6 +348,10 @@ function checkSlot(p, startIso, endIso, mode = 'propose') {
   const start = DateTime.fromISO(startIso, { setZone: true }).setZone(P.zone);
   const end = DateTime.fromISO(endIso, { setZone: true }).setZone(P.zone);
   P.durMs = end.toMillis() - start.toMillis();
+
+  // A date the employee or client said to avoid is as good as booked, except
+  // at booking: by then the employee has said YES to this exact time.
+  if (mode !== 'booking' && (p.avoidDates || []).includes(start.toISODate())) return { ok: false, reason: 'avoided_date' };
 
   if (mode === 'propose') {
     const w = workingWindow(P.emp, start.startOf('day'));

@@ -36,6 +36,18 @@ function parseBaseUrl(raw, allowInsecureLocalhost) {
   return u.origin;
 }
 
+// BZB AI (Open WebUI) as the portal container reaches it, e.g. http://open-webui:8080.
+// Optional: without it the BZB AI page and broker route say "not configured".
+function parseBzbaiUrl(raw) {
+  if (raw === undefined || String(raw).trim() === '') return null;
+  let u;
+  try { u = new URL(String(raw).trim()); } catch (_) { throw new ConfigError('BZBAI_BASE_URL is not a URL'); }
+  if (!['http:', 'https:'].includes(u.protocol) || u.search || u.hash || u.username || u.password) {
+    throw new ConfigError('BZBAI_BASE_URL must be an http(s) origin, e.g. http://open-webui:8080');
+  }
+  return `${u.origin}${u.pathname.replace(/\/+$/, '')}`;
+}
+
 function loadConfig(env = process.env) {
   const origin = parseBaseUrl(required(env, 'PORTAL_BASE_URL'), env.PORTAL_ALLOW_INSECURE_LOCALHOST === '1');
   const tenantId = required(env, 'ENTRA_TENANT_ID');
@@ -65,7 +77,8 @@ function loadConfig(env = process.env) {
     sessionTtlSeconds: int(env, 'PORTAL_SESSION_HOURS', 12) * 3600,
     rateLimit: { max: int(env, 'PORTAL_RATE_LIMIT_MAX', 30), windowMs: int(env, 'PORTAL_RATE_LIMIT_WINDOW_S', 300) * 1000 },
     keepaliveHours: int(env, 'PORTAL_KEEPALIVE_HOURS', 24),
+    bzbaiBaseUrl: parseBzbaiUrl(env.BZBAI_BASE_URL),
   };
 }
 
-module.exports = { loadConfig, parseBaseUrl, ConfigError };
+module.exports = { loadConfig, parseBaseUrl, parseBzbaiUrl, ConfigError };

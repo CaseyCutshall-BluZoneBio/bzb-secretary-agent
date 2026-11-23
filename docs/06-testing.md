@@ -2,7 +2,7 @@
 
 Three layers. All of them passed on 2026-09-30 against n8n 2.41.4, Node 24, and Postgres 14 (earlier runs: Postgres 16).
 
-## Unit tests: `npm test` (136 + 40 tests, ~2 s)
+## Unit tests: `npm test` (206 + 59 tests, ~3 s)
 
 Plain Node (≥ 20). No n8n, database, or network. `npm test` runs `test/unit/` and then the portal's own suite (`portal/test/`, an npm workspace).
 
@@ -12,13 +12,17 @@ Plain Node (≥ 20). No n8n, database, or network. `npm test` runs `test/unit/` 
 | `test/unit/decide.test.js` | Every processor path end to end with canned model/calendar responses: trigger → intro; accept; taken slot; counter-proposals (free / busy / other timezone / back-to-back); reject-all; max rounds; question hand-off; delegation to an EA; unparseable replies; Vic YES / NO / unclear / conflict; take-over; follow-up, stall and reminder timers; recipient guard; far-out requests ("3 weeks from today", "week of …", a single day, past the horizon) and the calendar read covering them |
 | `test/unit/parts.test.js` | Model-output parser (`<think>`, fences, echoed schemas), draft validator (every forbidden fact type, placeholder rules, every template passes), slot formatting incl. DST, routing and spoof/OOO guards, Graph request shapes, retry classification, poller normalization |
 | `test/unit/simulate.test.js` | The terminal simulator (`scripts/simulate.js`): a full request → pick → confirm → booked loop in memory, multi-round numbering, the redraft, the model choosing times |
+| `test/unit/assist.test.js` | Assistant requests: recognised by the trigger classifier, the brief, recipients resolved only from addresses Sarah has seen (asked about otherwise), feature off / no key / no calendar; the employee's replies (send as proposed, changed list → confirm, edit → next round, queued while working, cancel, thanks, answers, a new job in the same thread, unclear twice); routing (only the task's own employee); attachment listing in the poller |
+| `test/unit/tasks.test.js` | The task engine as Task step runs it: start (workspace, meeting attendees, attachments, follow-on inputs, BZB AI started), polling ("working on it" once, deadline), collecting the round's files (or the newest of the right type), Sarah's check and one fix-up, delivery per type (file, text, Outlook draft only if the tool succeeded, spreadsheet via its link), key refused / BZB AI down / no file |
+| `test/unit/attachments.test.js` | Files on outgoing mail: in the draft-creation request, never twice on a retry or an approved draft, too large or missing → failed (no email without its file), and the task side's handling of results too big to email |
+| `portal/test/bzbai.test.js` | The BZB AI client against a fake Open WebUI (chat + background run, next turn, status, files, refused key / unreachable); broker validation (paths confined to `~/sarah`); the `/internal/v1/bzbai` route (the employee's key decrypted and never returned or logged, 409 / 422 / 503 / 502); the BZB AI page (key checked before saving, stored encrypted, last 4 only, test, remove, CSRF) |
 | `test/unit/bundle.test.js` | The generated bundle runs in a sandbox with only Luxon globals (as in an n8n Code node) |
 | `test/unit/delegated.test.js` | Delegated calendars: calendar reads and holds/bookings/releases go to the broker with the same event bodies; mail never does; `NeedsReconnect` → `NEEDS_VIC` with no client email; paused / not-connected triggers ignored with notices; pause doesn't affect running threads; matching by mail address; per-employee signature; prompts never say "Vic" or assume pronouns |
 | `portal/test/units.test.js` | Config (HTTPS origin only, redirect URI derived), AES-256-GCM round trip / tamper / wrong employee / key rotation, sealed sign-in state, Windows→IANA timezones (every mapped zone valid), settings validation and Outlook prefill, tenant / guest / domain rejection, MSAL error classification (reconnect vs account gone vs our own bad secret vs transient), log scrubbing |
 | `portal/test/web.test.js` | Over real HTTP, MSAL mocked: every route except `/login` redirects before sign-in; security headers on every response; spoofed `Host` / `X-Forwarded-*` ignored for redirects and the OAuth redirect URI; `__Host-` cookie names and attributes, other cookies ignored; PKCE/state/nonce; identical generic errors; connect stores encrypted tokens and prefill; CSRF and Origin checks; settings; pause; test email per mode; admin allowlist; offboarded sessions; rate limiting by socket address |
 | `portal/test/broker.test.js` | The broker is a separate listener the public server never routes; key auth; only four operations, on `/me`; Graph answers passed through; refresh-and-retry on 401; `NeedsReconnect` flags once with a code and no PII; account disabled → no employee email; an expired portal secret flags nobody; per-employee refresh serialization; daily keep-alive |
 
-## Database tests: `npm run test:db` (147 tests)
+## Database tests: `npm run test:db` (215 tests)
 
 ```bash
 PGHOST=127.0.0.1 PGPORT=5432 PGUSER=postgres npm run test:db
@@ -40,10 +44,11 @@ This creates `sched_agent_test` (and the `sched_portal` role if missing), applie
 - seeded defaults the code relies on (`max_horizon_days`)
 - `reschedule_tests.sql`: BOOKED → PROPOSED for a reschedule (logged), the move as a calendar item, a completed move superseding the old offer while keeping the same event
 - `portal_tests.sql`: upgrading in place (Vic stays `app`), grants (the portal role runs `portal_*` only; `PUBLIC` runs nothing), sign-in attaching to an existing row vs creating one, connect + prefill that never overwrites saved settings, settings CHECKs, one reconnect email per incident through the outbox (run mode respected), account-disabled alert, `calendar_auth` at claim time, the needs-reconnect failure path, hold releases that wait (not claimed, not duplicated, not failed) while the token is dead and run after reconnecting, sessions, threads, admin overview
+- `tasks_tests.sql`: assistant tasks (`009`): the task state machine and its event log, `apply_plan` creating and moving tasks (stale plans refused) and linking their emails (`{{TASK_ID}}`), replies matched by conversation or `[A-n]` before threads (scheduling unaffected), the claim (start / poll / remind, waits for queued mail, nothing in dry_run), files (replace, read back, never in `task_json`), attachments in the claimed outbox item, delivery recording the conversation, a finished send closing the task, a failed or rejected send handing it back, three crashes handing it back with an email and an alert, idle delivered tasks closing, the BZB AI key functions (granted to the portal; the engine functions aren't), the attachment list stored at ingest
 
 You can run the test file against the production database too. It never commits.
 
-## End-to-end: `npm run test:e2e` (15 scenarios, ~6 min)
+## End-to-end: `npm run test:e2e` (17 scenarios, ~8 min)
 
 This runs **the real generated workflows in a real n8n** against:
 

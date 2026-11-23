@@ -1,6 +1,6 @@
 # Sarah — how to use her
 
-Sarah is your AI scheduling assistant. She finds a time with the people on your email (clients or BZB colleagues) and books it on your calendar. Everyone on To or CC is in the meeting, unless you say who it's with ("Sarah, find a time for me and Dana"); then only those people are, and the rest stay copied on the emails. She writes from her own address and never from yours.
+Sarah is your AI executive assistant. She finds a time with the people on your email (clients or BZB colleagues) and books it on your calendar. Everyone on To or CC is in the meeting, unless you say who it's with ("Sarah, find a time for me and Dana"); then only those people are, and the rest stay copied on the emails. She writes from her own address and never from yours.
 
 ## Set up (once, two minutes)
 
@@ -21,6 +21,7 @@ You can add details and she'll use them:
 - a length: "45 min", "an hour"
 - a place: "on Teams", "in person at our office", "by phone"
 - a window: "next week", "Thursday afternoon", "after the 20th"
+- dates to avoid: "avoid Nov 11", "not the 11th". She won't offer those days anywhere in that conversation, even if the client later asks about them. Say it in your first email: a note you add later in the thread isn't picked up yet. For a day off or a holiday, block it on your calendar and she'll stay off it for everyone.
 
 Otherwise she uses your defaults from Settings (30 minutes on Teams unless you changed it).
 
@@ -73,6 +74,27 @@ On the portal's home page, click **Pause Sarah**. While paused she ignores new r
 ## If she loses access to your calendar
 
 You'll get one email, **"Action needed: reconnect your calendar to Sarah"**. Click the link and reconnect (two clicks). Until you do, she won't start anything new for you, and any thread that needed your calendar comes back to you as "Needs you".
+
+## Ask her for other things
+
+Sarah can also do jobs for you in **BZB AI**, as you, with your templates, your SharePoint and your Outlook. Add your BZB AI key once on the portal's **BZB AI** page. Then email her (just to her, or with her on CC) the way you'd ask an assistant:
+
+> Sarah, attached are my notes from the Meridian sync. Turn them into a one-page meeting report, and once I've looked at it send it to everyone who was there.
+
+> Make a 5-slide deck from the attached report.
+
+> Find the latest Meridian SOW.  ·  What did we quote Pharmathene for phase 2?
+
+> Draft a reply to Dana's email about the budget, saying we can do the 15th.
+
+What happens:
+- She emails you the result: the Word file, deck, PDF or spreadsheet attached, or the answer with its links. She also lists anything worth checking, like dates the notes didn't give, which are marked TBD.
+- **Changes:** reply with them ("move the action items to the top", "shorter"). You get version 2 in the same email thread.
+- **Sending it:** reply **SEND IT**. She sends it from her address with you on CC. If you add or drop people ("send it to Dana and Raj, not Mei"), she shows you the final list first, with anyone outside BZB flagged. Nothing goes to anyone but you until you say so.
+- "Everyone who was there" means the attendees of that meeting on your calendar. She shows you who before sending.
+- An Outlook draft lands in **your** Drafts folder. She never sends it.
+- **CANCEL** stops a job.
+- BZB AI is busy sometimes. If it's taking a while you'll get a short "working on it", and if it can't finish she tells you why.
 
 ## Good to know
 

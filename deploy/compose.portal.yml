@@ -17,6 +17,8 @@ services:
       PGHOST: db                             # the Postgres service name in the bzb-ai stack
       PGDATABASE: sched_agent
       PGUSER: sched_portal
+      # BZB AI (Open WebUI) on its own network (joined below), container port 8080.
+      BZBAI_BASE_URL: http://open-webui:8080
     ports:
       # Public UI: loopback only. Tailscale Funnel maps :10000 → 127.0.0.1:3100 (host port 3000 is Open WebUI).
       - "127.0.0.1:3100:3000"
@@ -25,6 +27,12 @@ services:
       # that network; docs/04-n8n-setup.md §1).
     depends_on:
       - db
+    networks:
+      - default
+      # Open WebUI's stack network: the broker calls BZB AI with each employee's
+      # key (assistant tasks, docs/09-portal.md §"BZB AI"). Only the portal joins
+      # it; n8n never talks to BZB AI directly.
+      - openwebui
     read_only: true
     tmpfs:
       - /tmp
@@ -32,3 +40,8 @@ services:
       - no-new-privileges:true
     cap_drop:
       - ALL
+
+networks:
+  openwebui:
+    external: true
+    name: open-webui_default

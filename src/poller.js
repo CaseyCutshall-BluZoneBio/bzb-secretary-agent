@@ -20,8 +20,26 @@ function splitDelta(resp) {
 
 function messageUrl(settings, id) {
   const select = 'id,internetMessageId,conversationId,subject,from,sender,toRecipients,ccRecipients,'
-    + 'receivedDateTime,isDraft,uniqueBody,body,internetMessageHeaders';
+    + 'receivedDateTime,isDraft,uniqueBody,body,internetMessageHeaders,hasAttachments';
   return `${settings.graph_base_url}/users/${enc(settings.sarah_upn)}/messages/${enc(id)}?$select=${enc(select)}`;
+}
+
+// Attachment names and sizes only, never their content: assistant tasks
+// (src/assist.js) read them, and the Tasks workflow downloads the files when the
+// work starts. Fetched only for messages with hasAttachments (a nested $select
+// inside $expand is not reliably honoured by Graph, so it's a separate call).
+function attachmentsUrl(settings, id) {
+  return `${settings.graph_base_url}/users/${enc(settings.sarah_upn)}/messages/${enc(id)}/attachments`
+    + `?$select=${enc('id,name,contentType,size,isInline')}&$top=50`;
+}
+
+function parseAttachments(list) {
+  return (list || []).filter((a) => a && a.id).slice(0, 50).map((a) => ({
+    id: a.id, name: String(a.name || 'attachment').slice(0, 200), content_type: a.contentType || null,
+    size: Number.isFinite(a.size) ? a.size : null, inline: !!a.isInline,
+    // file / item (an attached email) / reference (a OneDrive link)
+    kind: String(a['@odata.type'] || '').replace('#microsoft.graph.', '').replace('Attachment', '') || 'file',
+  }));
 }
 
 function header(headers, name) {
@@ -60,6 +78,8 @@ function normalizeMessage(m) {
     },
     event_at: m.receivedDateTime,
     is_draft: !!m.isDraft,
+    has_attachments: !!m.hasAttachments,
+    attachments: parseAttachments(m.attachments),
   };
 }
 
@@ -82,4 +102,4 @@ function describeGraphFailure(r) {
     + 'Access Token URL, and the Client ID. scripts/check-setup.sh tests these directly.';
 }
 
-module.exports = { deltaUrl, splitDelta, messageUrl, normalizeMessage, describeGraphFailure };
+module.exports = { deltaUrl, splitDelta, messageUrl, attachmentsUrl, parseAttachments, normalizeMessage, describeGraphFailure };

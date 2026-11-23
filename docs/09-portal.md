@@ -111,6 +111,7 @@ The repo is checked out at `/opt/bzb-ai/sarah` on BZB-AI-1.
 | `PORTAL_SESSION_HOURS` | no | Session length, default 12 |
 | `PORTAL_RATE_LIMIT_MAX`, `PORTAL_RATE_LIMIT_WINDOW_S` | no | Sign-in attempts per window per socket address, default 30 per 300 s (§4) |
 | `PORTAL_KEEPALIVE_HOURS` | no | Token refresh interval, default 24 |
+| `BZBAI_BASE_URL` | no | BZB AI (Open WebUI) as the portal container reaches it: `http://open-webui:8080` (the compose file joins `open-webui_default`). Without it the BZB AI page and the broker's `/internal/v1/bzbai` say "not configured" |
 | `GRAPH_BASE_URL`, `ENTRA_AUTHORITY_HOST` | no | Only for tests |
 | `PORTAL_ALLOW_INSECURE_LOCALHOST=1` | no | Local development only: allows `http://localhost` as the base URL. Never in production |
 
@@ -205,8 +206,8 @@ Vic's row comes from `db/003_seed.sql` with `calendar_auth = 'app'`. On a fresh 
 
 **Token encryption key** (`PORTAL_TOKEN_KEYS`):
 1. Generate `openssl rand -base64 32` and put it **first**: `PORTAL_TOKEN_KEYS=k2:<new>,k1:<old>`. Restart the portal.
-2. Re-encrypt every stored cache: `docker compose exec sarah-portal node bin/rotate-keys.js` (prints counts only).
-3. Remove `k1`, restart. If step 2 reported failures, those employees must reconnect.
+2. Re-encrypt every stored secret (calendar caches and BZB AI keys): `docker compose exec sarah-portal node bin/rotate-keys.js` (prints counts only).
+3. Remove `k1`, restart. If step 2 reported failures, those employees must reconnect (calendar) or save their BZB AI key again.
 
 **Client secret** (yearly): create a new secret in the Entra app, update `ENTRA_CLIENT_SECRET`, restart, watch the admin page's "Last token refresh" on the next keep-alive (or sign in yourself), then delete the old secret.
 
@@ -221,3 +222,30 @@ Vic's row comes from `db/003_seed.sql` with `calendar_auth = 'app'`. On a fresh 
 - [ ] UPN equals primary SMTP for every employee. If not, the portal stores the mail address for matching, but check the first few rows on the admin page
 - [ ] Guest accounts exist? (They're rejected; this just tells you whether you'll get "why can't I sign in" questions)
 - [ ] `tailscale funnel status` shows only 443 (Open WebUI) and 10000 → 127.0.0.1:3100
+
+## 10. BZB AI keys (assistant tasks)
+
+Employees can email Sarah requests (reports, decks, lookups, Outlook drafts). Sarah has BZB AI do the work **as that employee**: with their tools, their SharePoint access and their Microsoft sign-in in BZB AI. For that, each employee saves their own BZB AI API key on the **BZB AI** page (`/bzb-ai`). Decisions D28 and D29 in `docs/08-decisions.md` explain why.
+
+- **Saving** checks the key against BZB AI (`GET /api/models`) first. A refused key is not stored and is never echoed back. A stored key is encrypted like the calendar caches (same `PORTAL_TOKEN_KEYS`, its own AAD `sarah-portal:bzbai-key:v1:<id>`). The page shows only "ends …1234".
+- **One key per person in BZB AI:** creating a new key there replaces the old one. The page tells employees to reuse an existing key.
+- **Test / Remove** on the page. Remove takes effect immediately.
+- **Broker:** `POST /internal/v1/bzbai` (same `X-Sarah-Broker-Key`). n8n names the employee and an op:
+
+  | op | Does |
+  |---|---|
+  | `check` | the key works |
+  | `start` | new BZB AI chat + background run: `model`, `text`, `tool_ids`, `terminal_id` → `chat_id`, `message_id`, `task_id` |
+  | `continue` | next turn in the same chat (an edit) |
+  | `status` | `done`, `content`, and each tool call with its result |
+  | `stop` | stop a run |
+  | `workspace` | create `~/sarah/<task>` in the employee's terminal workspace |
+  | `upload` / `list` / `file` | files in `~/sarah/…` only (and `/cache/files/<name>` for the spreadsheet tool) |
+
+  The broker answers:
+  - `409 BzbaiKeyRejected` when BZB AI refuses the key. The portal then shows "Action needed" on that employee's home page.
+  - `422 NoBzbaiKey` when the employee never saved a key.
+  - `503` when BZB AI is down or not configured.
+  - `502` for other BZB AI errors.
+- **Network:** Open WebUI runs in its own stack (`open-webui_default`, container port 8080). The portal joins that network (`deploy/compose.portal.yml`) and uses `BZBAI_BASE_URL=http://open-webui:8080`. n8n never calls BZB AI directly and never sees a key.
+- **Mechanism:** a plain chat-completion call doesn't run BZB AI's tools. The broker drives a chat the way BZB AI's own window does: create the chat, run it as a background task, then read the chat (`src/bzbai.js`). This is an internal Open WebUI interface, so **after every Open WebUI upgrade** do one live request (`docs/07-runbook.md`).

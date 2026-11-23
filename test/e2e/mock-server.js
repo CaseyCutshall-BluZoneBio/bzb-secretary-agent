@@ -8,6 +8,9 @@
 //   /broker/internal/v1/calendar         mock token broker (docs/09-portal.md):
 //                                        calls Graph with the employee's own
 //                                        token, or 409 NeedsReconnect if revoked
+//   /broker/internal/v1/bzbai            mock BZB AI behind the broker (portal/src/bzbai.js
+//                                        contract): chats, background runs that "build"
+//                                        r<round>.docx/.md after two status checks, files
 //   /llm/v1/chat/completions             rule-based fake model
 //
 // Tokens, like the real tenant: the app token ("mock-token") reaches mail on
@@ -35,6 +38,7 @@ function createMock({ sarah = 'sarah.johnson@bluzonebio.com', appCalendars = ['v
     revoked: new Set(), // employees whose refresh token is dead
     onReconnect: null,  // async (upn) → called like the real broker's portal_mark_reconnect
     seq: 1,
+    bzbai: { chats: {}, files: {}, calls: [] },   // the fake BZB AI: chat id → { turns }, path → base64
   };
   const newId = (p) => `${p}-${S.seq++}`;
 
@@ -72,8 +76,22 @@ function createMock({ sarah = 'sarah.johnson@bluzonebio.com', appCalendars = ['v
     const none = { earliest_date: null, latest_date: null, days_of_week: [], time_of_day: 'any' };
     let out;
     if (schema === 'trigger') {
-      out = { is_scheduling_request: /sarah/.test(email), duration_min: /45 ?min/.test(email) ? 45 : null,
+      const job = /meeting report|deck|find the latest|summari[sz]e/.test(email);
+      out = { is_scheduling_request: /sarah/.test(email) && !job, request_kind: job ? 'assistant' : /sarah/.test(email) ? 'scheduling' : 'none',
+              duration_min: /45 ?min/.test(email) ? 45 : null,
               location: /in person/.test(email) ? 'in_person' : null, location_detail: null, constraints: none, topic: null };
+    } else if (schema === 'assistant_brief') {
+      const find = /find the latest/.test(email);
+      out = { type: find ? 'find' : 'document', title: find ? 'Meridian SOW' : 'Meridian sync – meeting report',
+              request: find ? 'Find the latest Meridian SOW.' : 'Turn the attached notes into a one-page meeting report.',
+              use_attachments: find ? [] : ['notes.docx'], recipients: [], send_after_approval: /send it/.test(email),
+              send_to_meeting_attendees: /everyone who was/.test(email), meeting_hint: /meridian/.test(email) ? 'Meridian sourcing sync' : null, questions: [] };
+    } else if (schema === 'task_reply') {
+      const send = /send it/.test(user.toLowerCase());
+      out = { intent: send ? 'send' : 'edit', instructions: send ? null : 'Move the action items to the top.',
+              add_recipients: [], remove_recipients: [], only_these_recipients: false, note: null };
+    } else if (schema === 'task_review') {
+      out = { ok: true, problems: [], fix: null, notes: ['The January meeting date is marked TBD.'] };
     } else if (schema === 'client') {
       const m = email.match(/option (\d)/);
       if (m) out = { intent: 'accept', accepted_option: Number(m[1]), proposed_times: [], constraints: none, other_timezone: null, question: null, summary: 'accepts' };
@@ -134,6 +152,15 @@ function createMock({ sarah = 'sarah.johnson@bluzonebio.com', appCalendars = ['v
       return json(res, 200, { value: page.map((m) => ({ id: m.id, receivedDateTime: m.receivedDateTime })),
                               '@odata.deltaLink': `http://127.0.0.1:${S.port}/graph/v1.0/users/${encodeURIComponent(sarah)}/mailFolders/inbox/messages/delta?$deltatoken=${S.seq++}` });
     }
+    // attachments: list (names only) and one (with content)
+    if (req.method === 'GET' && seg[2] === 'messages' && seg[4] === 'attachments') {
+      const m = S.inbox.find((x) => x.id === seg[3]);
+      if (!m) return json(res, 404, { error: { code: 'ErrorItemNotFound', message: 'nope' } });
+      const list = m._attachments || [];
+      if (seg.length === 5) return json(res, 200, { value: list.map(({ contentBytes, ...meta }) => meta) });
+      const a = list.find((x) => x.id === seg[5]);
+      return a ? json(res, 200, a) : json(res, 404, { error: { code: 'ErrorItemNotFound', message: 'no attachment' } });
+    }
     // get message
     if (req.method === 'GET' && seg[2] === 'messages' && seg.length === 4) {
       const m = S.inbox.find((x) => x.id === seg[3]);
@@ -154,7 +181,8 @@ function createMock({ sarah = 'sarah.johnson@bluzonebio.com', appCalendars = ['v
     if (req.method === 'POST' && seg[2] === 'messages' && seg.length === 3) {
       const id = newId('DRAFT');
       const d = { id, conversationId: newId('CONV'), subject: body.subject, isDraft: true, toRecipients: recip(body.toRecipients),
-                  ccRecipients: recip(body.ccRecipients), bccRecipients: recip(body.bccRecipients), body: body.body };
+                  ccRecipients: recip(body.ccRecipients), bccRecipients: recip(body.bccRecipients), body: body.body,
+                  attachments: body.attachments || [] };
       S.drafts[id] = d;
       return json(res, 201, d);
     }
@@ -232,6 +260,64 @@ function createMock({ sarah = 'sarah.johnson@bluzonebio.com', appCalendars = ['v
     return res.end(text);
   }
 
+  // -------------------------------------------------------- fake BZB AI ----
+  // A run "finishes" on its second status check. A document run writes the
+  // r<round>.docx / .md files its instruction names into the task folder.
+  async function bzbai(req, res) {
+    const body = await readBody(req);
+    if (req.headers['x-sarah-broker-key'] !== BROKER_KEY) return json(res, 401, { error: { code: 'BrokerAuth', message: 'bad key' } });
+    const B = S.bzbai;
+    B.calls.push(body);
+    const dirOf = (p) => p.slice(0, p.lastIndexOf('/'));
+    switch (body.op) {
+      case 'check': return json(res, 200, {});
+      case 'workspace': return json(res, 200, { home: '/home/vic', dir: `/home/vic/sarah/${body.task_id}` });
+      case 'upload': {
+        const path = `${body.dir}/${body.name}`;
+        B.files[path] = body.content_base64;
+        return json(res, 200, { path, size: Buffer.from(body.content_base64, 'base64').length });
+      }
+      case 'start':
+      case 'continue': {
+        const chatId = body.op === 'start' ? newId('CHAT') : body.chat_id;
+        const chat = B.chats[chatId] || (B.chats[chatId] = { turns: [], model: body.model });
+        const messageId = newId('AMSG');
+        const docx = (body.text.match(/(\/home\/\S+\/r\d+)\.docx/) || [])[1];
+        chat.turns.push({ messageId, text: body.text, polls: 0, docx, tools: body.tool_ids || [], terminal: body.terminal_id || null });
+        return json(res, 200, { chat_id: chatId, message_id: messageId, task_id: newId('TASK') });
+      }
+      case 'status': {
+        const chat = B.chats[body.chat_id];
+        const turn = chat && chat.turns.find((t) => t.messageId === body.message_id);
+        if (!turn) return json(res, 404, { error: { code: 'NotFound', message: 'no such message' } });
+        turn.polls += 1;
+        if (turn.polls < 2) return json(res, 200, { done: false, content: '', error: null, steps: [] });
+        if (turn.docx && !B.files[`${turn.docx}.docx`]) {
+          const n = (turn.docx.match(/r(\d+)$/) || [])[1];
+          const first = /move the action items/i.test(turn.text);
+          B.files[`${turn.docx}.docx`] = Buffer.from(`PK fake docx round ${n}`).toString('base64');
+          B.files[`${turn.docx}.md`] = Buffer.from(first ? '## Action Items\n| a | b |\n## Summary\nx' : '## Summary\nx\n## Action Items\n| a | b |').toString('base64');
+        }
+        const content = turn.docx ? `<details type="tool_calls">run_command</details>\nBuilt ${turn.docx.split('/').pop()}.docx. The January date is marked TBD.`
+          : '1. [Meridian SOW v3.docx](https://sp.test/sow3) — modified Nov 2';
+        return json(res, 200, { done: true, content, error: null,
+                                steps: [{ name: turn.docx ? 'run_command' : 'search_sharepoint', arguments: '{}', status: 'completed', result: 'ok' }] });
+      }
+      case 'stop': return json(res, 200, {});
+      case 'list': {
+        const entries = Object.keys(B.files).filter((p) => dirOf(p) === body.dir)
+          .map((p) => ({ name: p.split('/').pop(), type: 'file', size: 10, modified: Date.now() / 1000 }));
+        return json(res, 200, { entries });
+      }
+      case 'file': {
+        const b64 = B.files[body.path];
+        if (!b64) return json(res, 404, { error: { code: 'NotFound', message: 'no such file' } });
+        return json(res, 200, { content_base64: b64, content_type: 'application/octet-stream', size: Buffer.from(b64, 'base64').length });
+      }
+      default: return json(res, 400, { error: { code: 'BadRequest', message: `op ${body.op}` } });
+    }
+  }
+
   // --------------------------------------------------------- test control ----
   function deliver(msg) {
     const id = newId('MSG');
@@ -248,6 +334,10 @@ function createMock({ sarah = 'sarah.johnson@bluzonebio.com', appCalendars = ['v
       isDraft: false,
       uniqueBody: { contentType: 'text', content: msg.body || '' },
       body: { contentType: 'text', content: msg.body || '' },
+      hasAttachments: !!(msg.attachments && msg.attachments.length),
+      _attachments: (msg.attachments || []).map((a, i) => ({ '@odata.type': '#microsoft.graph.fileAttachment', id: `ATT-${id}-${i}`,
+        name: a.name, contentType: a.contentType || 'application/octet-stream', size: Buffer.from(a.content).length, isInline: !!a.inline,
+        contentBytes: Buffer.from(a.content).toString('base64') })),
       internetMessageHeaders: [
         ...(msg.authAs ? [{ name: 'X-MS-Exchange-Organization-AuthAs', value: msg.authAs }] : []),
         ...(msg.autoSubmitted ? [{ name: 'Auto-Submitted', value: msg.autoSubmitted }] : []),
@@ -267,6 +357,7 @@ function createMock({ sarah = 'sarah.johnson@bluzonebio.com', appCalendars = ['v
       }
       if (p.startsWith('/graph/v1.0/')) return await graph(req, res, p.slice('/graph/v1.0'.length), url);
       if (p === '/broker/internal/v1/calendar' && req.method === 'POST') return await broker(req, res);
+      if (p === '/broker/internal/v1/bzbai' && req.method === 'POST') return await bzbai(req, res);
       if (p === '/llm/v1/chat/completions') {
         const body = await readBody(req);
         if (req.headers.authorization !== 'Bearer sk-mock') return json(res, 401, { error: { message: 'bad key' } });

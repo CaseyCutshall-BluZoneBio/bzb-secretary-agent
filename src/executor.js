@@ -10,6 +10,30 @@ const { HOLD_CATEGORY } = require('./slots');
 
 const enc = encodeURIComponent;
 
+// Attachments go inside the draft-creation request (one call: the draft and its
+// files exist together, so a retry can't attach twice). Graph accepts up to
+// 4 MB per request; base64 adds a third, so ~2.9 MB of files.
+const MAX_INLINE_ATTACHMENT_BYTES = 2900 * 1024;
+
+function attachmentBodies(item) {
+  return (item.attachments || []).map((a) => ({
+    '@odata.type': '#microsoft.graph.fileAttachment',
+    name: a.name, contentType: a.content_type || 'application/octet-stream', contentBytes: a.content_base64,
+  }));
+}
+
+function attachmentProblem(item) {
+  const wanted = ((item.payload || {}).attachments || []).length;
+  const got = (item.attachments || []).length;
+  if (wanted && got < wanted) return `attachment missing: ${wanted - got} of ${wanted} file(s) not found`;
+  const total = (item.attachments || []).reduce((n, a) => n + (a.size || 0), 0);
+  if (total > MAX_INLINE_ATTACHMENT_BYTES) {
+    return `attachments too large to email: ${(total / 1048576).toFixed(1)} MB (limit ${(MAX_INLINE_ATTACHMENT_BYTES / 1048576).toFixed(1)} MB)`;
+  }
+  if (got && item.kind === 'reply') return 'attachments are only supported on new emails';
+  return null;
+}
+
 function recips(list) {
   return (list || []).map((p) => ({ emailAddress: { address: p.address, name: p.name || p.address } }));
 }
@@ -44,13 +68,18 @@ function viaBroker(item, req) {
  */
 function firstRequest(item) {
   const req = graphRequest(item);
-  return req ? viaBroker(item, req) : req;
+  return req && !req.invalid ? viaBroker(item, req) : req;
 }
 
 function graphRequest(item) {
   const p = item.payload || {};
   const step = item.step;
   if (step === 'await_approval') return null;
+  // Fails the item (no retry) instead of sending without the promised file.
+  if (step !== 'send_draft' && !item.draft_graph_id) {
+    const bad = attachmentProblem(item);
+    if (bad) return { invalid: bad };
+  }
 
   // A draft already exists (earlier attempt created it, or it was approved): just send it.
   if (step === 'send_draft' || ((item.kind === 'reply' || item.kind === 'new_mail' || item.kind === 'notify_internal')
@@ -72,7 +101,8 @@ function graphRequest(item) {
         method: 'POST',
         url: `${mailbox(item)}/messages`,
         body: { subject: p.subject, body: { contentType: 'HTML', content: p.body_html },
-                toRecipients: recips(p.to), ccRecipients: recips(p.cc), bccRecipients: recips(p.bcc) },
+                toRecipients: recips(p.to), ccRecipients: recips(p.cc), bccRecipients: recips(p.bcc),
+                ...((item.attachments || []).length ? { attachments: attachmentBodies(item) } : {}) },
       };
     case 'create_hold':
       return {
@@ -141,6 +171,7 @@ function afterFirst(item, resp) {
   if (item.step === 'await_approval') return { report: { ...base, outcome: 'awaiting_approval' } };
 
   const req = firstRequest(item);
+  if (req && req.invalid) return { report: { ...base, outcome: 'failed', error: req.invalid } };
   const c = classify(resp);
   if (!c.ok && req.broker && c.status === 409 && resp.body && resp.body.error && resp.body.error.code === 'NeedsReconnect') {
     // The employee's token is dead. Retrying won't help; the thread goes back to them.
@@ -192,4 +223,4 @@ function afterSecond(item, first, resp) {
   return { ...base, outcome: c.retry ? 'retry' : 'failed', error: c.error, result: { conversation_id: first.conversation_id } };
 }
 
-module.exports = { firstRequest, afterFirst, afterSecond, classify, recips };
+module.exports = { firstRequest, afterFirst, afterSecond, classify, recips, MAX_INLINE_ATTACHMENT_BYTES };

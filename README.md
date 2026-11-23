@@ -56,7 +56,7 @@ Code does everything else: which times are free, who gets emailed, what gets boo
 | `db/001_schema.sql` `002_functions.sql` `003_seed.sql` | Postgres schema, the functions the workflows call, config + Vic's row |
 | `db/004_portal.sql` | Upgrade in place: delegated calendars, pause/reconnect, the portal's tables and functions |
 | `portal/` | The self-service portal and token broker (Node, server-rendered, MSAL). `deploy/compose.portal.yml` adds it to the stack |
-| `src/` | All agent logic: routing, slot picking, prompts, draft validation, Graph request building |
+| `src/` | All agent logic: routing, slot picking, prompts, draft validation, Graph request building, assistant tasks (`assist.js` in the Processor, `tasks.js` for the Tasks workflow) |
 | `n8n/workflows/*.json` | **Generated** from `src/` by `npm run build`. Import these; never hand-edit |
 | `n8n/credentials.template.json` | The four n8n credentials, fixed IDs the workflows reference |
 | `test/unit/` `portal/test/` `db/tests/` `test/e2e/` | Unit tests, portal tests, database tests, and an end-to-end suite that runs the real workflows in n8n against a mock Graph, LLM and token broker |

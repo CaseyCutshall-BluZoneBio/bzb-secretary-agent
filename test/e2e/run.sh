@@ -35,7 +35,7 @@ Object.assign(c[1].data, { accessTokenUrl: 'http://127.0.0.1:8787/token', client
 c[2].data.value = 'Bearer sk-mock';
 c[3].data.value = 'mock-broker-key';
 fs.writeFileSync(`${work}/creds.json`, JSON.stringify(c));
-const fast = { poller: 8, executor: 5, timers: 20 };
+const fast = { poller: 8, executor: 5, timers: 20, tasks: 6 };
 for (const f of fs.readdirSync('n8n/workflows')) {
   const wf = JSON.parse(fs.readFileSync(`n8n/workflows/${f}`, 'utf8'));
   const key = f.replace('.json', '');
@@ -53,7 +53,7 @@ export N8N_USER_FOLDER="$WORK/n8n" N8N_ENCRYPTION_KEY=sarah-e2e-key N8N_DIAGNOST
        N8N_RUNNERS_TASK_TIMEOUT=300 NO_PROXY=127.0.0.1,localhost no_proxy=127.0.0.1,localhost
 node "$N8N_BIN" import:credentials --input="$WORK/creds.json" >/dev/null
 node "$N8N_BIN" import:workflow --separate --input="$WORK/wf" >/dev/null
-for id in SarahErrors00001 SarahExecutor001 SarahPoller00001 SarahProcessor01 SarahReview00001 SarahTimers00001; do
+for id in SarahErrors00001 SarahExecutor001 SarahPoller00001 SarahProcessor01 SarahReview00001 SarahTimers00001 SarahTasks000001 SarahTaskStep001; do
   node "$N8N_BIN" publish:workflow --id=$id >/dev/null
 done
 

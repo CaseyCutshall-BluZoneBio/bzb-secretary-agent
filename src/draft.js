@@ -439,5 +439,5 @@ module.exports = {
   portalLink, vicPausedMail, vicNotConnectedMail, OPTIONAL_PLACEHOLDERS,
   PLACEHOLDERS, TEMPLATES, FORBIDDEN, HEADS_UP, stripSignoff, validateDraft, checkMentions, fillPlaceholders, renderClientEmail,
   signature, quoteHtml, clientRecipients, checkRecipients, hasExternal, hasClient, clientLabel,
-  vicConfirmationMail, vicGroupConfirmationMail, vicReminderMail, vicClarifyMail, vicNoticeMail, vicStalledMail, vicNoClientsMail,
+  internalMail, vicConfirmationMail, vicGroupConfirmationMail, vicReminderMail, vicClarifyMail, vicNoticeMail, vicStalledMail, vicNoClientsMail,
 };

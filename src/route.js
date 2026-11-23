@@ -27,13 +27,20 @@ function isAutoReply(msg) {
  *   client_reply         — someone outside BZB replied on a known thread
  *   employee_confirmation — employee answered Sarah's confirmation request
  *   employee_in_thread   — employee wrote in the client thread itself
+ *   task_reply           — employee replied about one of their assistant tasks
  *   timer                — follow-up / stall / reminder event
  */
 // A new request from an employee, unless they can't use Sarah right now.
 // Threads already running are not affected by either check.
-function newTrigger(employee, extra = {}) {
+// Without a calendar Sarah can't schedule, but she can still do assistant
+// jobs (src/assist.js) for someone with a BZB AI key: the classifier decides,
+// and a scheduling request then gets the "connect your calendar" notice.
+function newTrigger(ctx, employee, extra = {}) {
   if (employee.paused) return { kind: 'ignore', disposition: 'ignored_paused', notice: 'paused', employee };
   if (delegated(employee) && (!employee.calendar_connected_at || employee.needs_reconnect)) {
+    if (setting(ctx, 'assistant_enabled', false) === true && employee.bzbai_ready) {
+      return { kind: 'new_trigger', employee, calendarBlocked: true, ...extra };
+    }
     return { kind: 'ignore', disposition: 'ignored_needs_reconnect', notice: 'not_connected', employee };
   }
   return { kind: 'new_trigger', employee, ...extra };
@@ -73,6 +80,11 @@ function route(ctx) {
       // possible spoof. Never let it drive the calendar.
       return { kind: 'ignore', disposition: 'ignored_unauthenticated', alert: true };
     }
+    // A reply about an assistant task: only its own employee acts on it.
+    if (ctx.match_kind === 'task' && ctx.task) {
+      if (ctx.task.employee_id === employee.id) return { kind: 'task_reply', employee };
+      return { kind: 'ignore', disposition: 'ignored_task_other' };
+    }
     if (thread && (ctx.match_kind === 'confirmation' || ctx.match_kind === 'token')) {
       if (thread.state === 'AWAITING_VIC' && thread.employee_id === employee.id) {
         return { kind: 'employee_confirmation', employee };
@@ -94,13 +106,13 @@ function route(ctx) {
       // new meeting ("Sarah, find us a follow-up time"). The trigger
       // classifier decides; a plain "thanks" is ignored there.
       if (['BOOKED', 'CLOSED', 'STALLED'].includes(thread.state)) {
-        return addressed ? newTrigger(employee, { reuseConversation: true })
+        return addressed ? newTrigger(ctx, employee, { reuseConversation: true })
                          : { kind: 'ignore', disposition: 'ignored_thread_finished', attach: true };
       }
       return { kind: 'employee_in_thread', employee };
     }
     if (!addressed) return { kind: 'ignore', disposition: 'ignored_not_addressed' };
-    return newTrigger(employee);
+    return newTrigger(ctx, employee);
   }
 
   if (isInternal(from, domains)) {

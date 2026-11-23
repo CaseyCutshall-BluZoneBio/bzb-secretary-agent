@@ -55,14 +55,17 @@ n8n encrypts the credentials on import.
 
 ```bash
 cd /opt/n8n
+# Clear any earlier copy first: if the folder exists, `docker compose cp` nests the new
+# files inside it (…/sarah-workflows/workflows/) and the import silently re-reads the old ones.
+docker compose exec -T -u root n8n rm -rf /tmp/sarah-workflows
 docker compose cp /opt/bzb-ai/sarah/n8n/workflows n8n:/tmp/sarah-workflows
 docker compose exec -u root n8n chown -R node:node /tmp/sarah-workflows
 docker compose exec n8n n8n import:workflow --separate --input=/tmp/sarah-workflows
-docker compose exec n8n sh -c 'for id in SarahErrors00001 SarahExecutor001 SarahPoller00001 SarahProcessor01 SarahReview00001 SarahTimers00001; do n8n publish:workflow --id=$id; done'
+docker compose exec n8n sh -c 'for id in SarahErrors00001 SarahExecutor001 SarahPoller00001 SarahProcessor01 SarahReview00001 SarahTimers00001 SarahTasks000001 SarahTaskStep001; do n8n publish:workflow --id=$id; done'
 docker compose restart n8n            # the running instance picks up CLI publishes on restart
 ```
 
-You should now see six workflows named **Sarah · …**, all published. The IDs are fixed (`SarahPoller00001` …), so the workflows find each other and their error workflow without any manual wiring. (The committed JSON is current; run `npm run build` only if you changed `src/`.)
+You should now see eight workflows named **Sarah · …**, all published. The IDs are fixed (`SarahPoller00001` …), so the workflows find each other and their error workflow without any manual wiring. (The committed JSON is current; run `npm run build` only if you changed `src/`.)
 
 **Re-importing after changes** (for example, after `git pull`): run the same commands. Import overwrites by ID; then re-publish and restart.
 
@@ -76,7 +79,7 @@ It's read-only. It asks for the tenant ID, the mail app's client secret **Value*
 
 - **Microsoft:** the app gets a token, can read Sarah's inbox, and is blocked from other mailboxes.
 - **Database:** migrations applied, no `FILL IN` left, the mode, the employees.
-- **n8n:** version, network reach to `db` and `litellm`, all 6 workflows, LiteLLM key + model.
+- **n8n:** version, network reach to `db` and `litellm`, all 8 workflows, LiteLLM key + model.
 - **Portal:** container up, the broker isn't published, n8n reaches it, Funnel.
 
 Run it after each setup step; anything not set up yet shows SKIP.

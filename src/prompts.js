@@ -42,14 +42,19 @@ const STYLE_EXAMPLES = [
 const CONSTRAINTS_SCHEMA = {
   type: 'object',
   additionalProperties: false,
-  required: ['earliest_date', 'latest_date', 'days_of_week', 'time_of_day'],
+  required: ['earliest_date', 'latest_date', 'days_of_week', 'time_of_day', 'avoid_dates'],
   properties: {
     earliest_date: { type: ['string', 'null'], description: 'YYYY-MM-DD from the calendar table, or null' },
     latest_date: { type: ['string', 'null'], description: 'YYYY-MM-DD from the calendar table, or null' },
     days_of_week: { type: 'array', items: { type: 'string', enum: ['mon', 'tue', 'wed', 'thu', 'fri', 'sat', 'sun'] } },
     time_of_day: { type: 'string', enum: ['morning', 'afternoon', 'any'] },
+    avoid_dates: { type: 'array', items: { type: 'string' }, description: 'YYYY-MM-DD dates from the calendar table they say not to use, or []' },
   },
 };
+
+// A date to avoid is not a window: the local model otherwise tends to set the
+// avoided day as earliest_date and latest_date, which would book ON that day.
+const AVOID_RULE = 'avoid_dates: specific dates they say not to use ("avoid 11 Nov", "not the 11th", "I\'m out Friday", "anything but Wednesday the 11th"), dates from the calendar table. A date to avoid is never earliest_date or latest_date: "this week, but avoid the 11th" → the week as the window and avoid_dates ["<the 11th>"]. [] when none.';
 
 const PROPOSED_TIMES_SCHEMA = {
   type: 'array',
@@ -79,6 +84,59 @@ const SCHEMAS = {
       topic: { type: ['string', 'null'], description: 'Short meeting topic for the calendar title, or null' },
       client_first_name: { type: ['string', 'null'], description: 'The first name the employee uses to address the other person, or null' },
       meeting_with: { type: 'array', items: { type: 'string' }, description: 'Names the employee says the meeting is with, or [] if they do not single anyone out' },
+      request_kind: { type: 'string', enum: ['scheduling', 'assistant', 'none'], description: 'scheduling = find a meeting time; assistant = any other job for Sarah (a document, deck, summary, lookup, draft); none = nothing asked of Sarah' },
+    },
+  },
+  // An assistant request (src/assist.js), turned into a brief for BZB AI.
+  assistant_brief: {
+    type: 'object',
+    additionalProperties: false,
+    required: ['type', 'title', 'request', 'use_attachments', 'recipients', 'send_after_approval', 'send_to_meeting_attendees', 'meeting_hint', 'questions'],
+    properties: {
+      type: { type: 'string', description: 'One of the request types listed, or "unclear"' },
+      title: { type: 'string', description: '3-8 word title for the result, e.g. "Meridian sourcing sync – meeting report"' },
+      request: { type: 'string', description: 'The whole request restated as clear instructions, keeping every detail and constraint the employee gave' },
+      use_attachments: { type: 'array', items: { type: 'string' }, description: 'File names of the attachments the request is about' },
+      recipients: {
+        type: 'array',
+        items: { type: 'object', additionalProperties: false, required: ['name', 'address'],
+                 properties: { name: { type: 'string' }, address: { type: ['string', 'null'] } } },
+        description: 'People the employee names to send the result to (or, for an Outlook draft, the people the draft is to). address only if written in the email.',
+      },
+      send_after_approval: { type: 'boolean', description: 'true if they want Sarah to send the result to other people after they approve it' },
+      send_to_meeting_attendees: { type: 'boolean', description: 'true if they want it sent to the people who were in a meeting ("everyone who was there", "the attendees")' },
+      meeting_hint: { type: ['string', 'null'], description: 'Which meeting: subject, client or date as they say it, else null' },
+      questions: { type: 'array', items: { type: 'string' }, maxItems: 3, description: 'Only questions without which the job cannot be done at all. Usually []' },
+    },
+  },
+  // The employee's reply about a task Sarah is doing or has delivered.
+  task_reply: {
+    type: 'object',
+    additionalProperties: false,
+    required: ['intent', 'instructions', 'add_recipients', 'remove_recipients', 'only_these_recipients', 'note'],
+    properties: {
+      intent: { type: 'string', enum: ['send', 'edit', 'question', 'cancel', 'thanks', 'new_request', 'unclear'] },
+      instructions: { type: ['string', 'null'], description: 'For edit / question / new_request: what they want, restated clearly with every detail. Else null' },
+      add_recipients: {
+        type: 'array',
+        items: { type: 'object', additionalProperties: false, required: ['name', 'address'],
+                 properties: { name: { type: 'string' }, address: { type: ['string', 'null'] } } },
+      },
+      remove_recipients: { type: 'array', items: { type: 'string' }, description: 'Names or addresses to leave off' },
+      only_these_recipients: { type: 'boolean', description: 'true if add_recipients replaces the proposed list ("just send it to Dana")' },
+      note: { type: ['string', 'null'], description: 'A message they want included in the email to the recipients, in their words. Else null' },
+    },
+  },
+  // Sarah's own check of what BZB AI made, before the employee sees it (src/tasks.js).
+  task_review: {
+    type: 'object',
+    additionalProperties: false,
+    required: ['ok', 'problems', 'fix', 'notes'],
+    properties: {
+      ok: { type: 'boolean', description: 'true if it does what was asked and can go to the employee' },
+      problems: { type: 'array', items: { type: 'string' }, maxItems: 5 },
+      fix: { type: ['string', 'null'], description: 'One clear instruction for the document tool to fix the problems it can fix, else null' },
+      notes: { type: 'array', items: { type: 'string' }, maxItems: 4, description: 'Short things the employee should check, e.g. "the January meeting date is marked TBD"' },
     },
   },
   client: {
@@ -137,22 +195,24 @@ const SCHEMAS = {
 
 const OUTPUT_RULE = 'Respond with a single JSON object that matches the schema. No prose before or after it, no code fences.';
 
-function classifyTriggerPrompt({ employeeFirst, zone, table, from, subject, body }) {
+function classifyTriggerPrompt({ employeeFirst, zone, table, from, subject, body, attachments = [] }) {
   return {
     system: [
-      `You read an email that ${employeeFirst} sent with Sarah, their AI scheduling assistant, copied.`,
-      'Decide whether they are asking Sarah to schedule a meeting with the other people on the email, and extract only the meeting details they actually stated.',
+      `You read an email that ${employeeFirst} sent with Sarah, their AI executive assistant, on To or CC.`,
+      'Decide what they are asking Sarah to do. If it is scheduling a meeting with the other people on the email, extract only the meeting details they actually stated.',
       '- is_scheduling_request: true if they ask Sarah (by name or as "my assistant") to find/schedule/set up a time.',
       '- duration_min: only if they state a length ("45 min", "an hour" → 60). Otherwise null.',
       '- location: "teams" for Teams/video/virtual, "in_person" for in person/at our office/coffee, "phone" for a call by phone. null if not stated.',
       '- location_detail: an address or place they name, else null.',
       `- constraints: any window they state. Dates must come from the calendar table (${zone}). Use [] / "any" / null when not stated.`,
+      `  ${AVOID_RULE}`,
       '- topic: a 2–6 word topic for the calendar title if obvious, else null.',
       '- client_first_name: the first name the employee uses to address the other person ("Dana, great to meet you" → "Dana"), else null.',
+      '- request_kind: "scheduling" when they ask Sarah to find or set up a meeting time (then is_scheduling_request is true); "assistant" when they ask Sarah for any other job: write or clean up a document or report, make a deck, PDF or spreadsheet, summarise attachments, find a document, answer a question from company files or email, draft a reply (then is_scheduling_request is false); "none" when nothing is asked of Sarah.',
       '- meeting_with: the names of the people they say the meeting is with ("find a time for me and Dana" → ["Dana"]; "set up 30 min with Dana and Raj Patel" → ["Dana", "Raj Patel"]). Not themselves or Sarah. A greeting alone ("Hi all", "Dana, great to meet you") does not single anyone out. [] when they do not name who the meeting is with.',
       OUTPUT_RULE,
     ].join('\n'),
-    user: `Calendar table (${zone}):\n${table}\n\nFrom: ${from}\nSubject: ${subject || ''}\n-----\n${body || ''}\n-----`,
+    user: `Calendar table (${zone}):\n${table}\n\nFrom: ${from}\nSubject: ${subject || ''}${attachments.length ? `\nAttachments: ${attachments.join(', ')}` : ''}\n-----\n${body || ''}\n-----`,
     schema: 'trigger',
   };
 }
@@ -179,6 +239,7 @@ function classifyClientPrompt({ employeeFirst, zone, table, optionsText, from, s
       '- delegate: they hand scheduling to someone else ("looping in my assistant who will find a time").',
       '- other: anything else.',
       `proposed_times: specific times they propose, with dates from the calendar table and 24-hour HH:MM exactly as they wrote them. constraints: general windows (dates from the table).`,
+      AVOID_RULE,
       'Relative windows are relative to the options on the table: "the following week" / "the week after" means the calendar week after the last option, so set earliest_date to its Monday and latest_date to its Friday; "later that week" means the days after the option they mention, up to that Friday. Work the dates out from the calendar table.',
       `other_timezone: if they state a timezone other than ${zone} (e.g. "2pm PT", "London time"), write it; else null.`,
       'question: their question in one sentence, else null. summary: one sentence describing the reply.',
@@ -201,6 +262,7 @@ function classifyConfirmationPrompt({ employeeFirst, zone, table, whenText, body
       ...(someoneSilent ? ['- nudge: they want Sarah to follow up with the people who haven\'t replied before booking ("chase them", "try them again", "give them another day").'] : []),
       '- unclear: anything else.',
       `proposed_times / constraints: only for "alternative"; dates from the calendar table (${zone}), 24-hour HH:MM.`,
+      AVOID_RULE,
       OUTPUT_RULE,
     ].join('\n'),
     user: `Calendar table (${zone}):\n${table}\n\n-----\n${body || ''}\n-----`,

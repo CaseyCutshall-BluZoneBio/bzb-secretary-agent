@@ -51,6 +51,8 @@ function createKeyRing(spec) {
 }
 
 const tokenAad = (employeeId) => `sarah-portal:token-cache:v1:${employeeId}`;
+// The employee's BZB AI API key (portal_bzbai_keys): same key ring, its own AAD.
+const bzbaiAad = (employeeId) => `sarah-portal:bzbai-key:v1:${employeeId}`;
 
 // Short-lived sealed values (the sign-in state cookie): encrypted and
 // authenticated with a key derived from PORTAL_SESSION_SECRET.
@@ -86,4 +88,4 @@ function safeEqual(a, b) {
   return crypto.timingSafeEqual(crypto.createHash('sha256').update(a).digest(), crypto.createHash('sha256').update(b).digest());
 }
 
-module.exports = { parseKeyRing, createKeyRing, tokenAad, createSealer, randomToken, sha256, safeEqual };
+module.exports = { parseKeyRing, createKeyRing, tokenAad, bzbaiAad, createSealer, randomToken, sha256, safeEqual };

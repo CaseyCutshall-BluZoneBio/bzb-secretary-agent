@@ -18,6 +18,7 @@ const P = require('./prompts');
 const L = require('./llm');
 const D = require('./draft');
 const G = require('./group');
+const A = require('./assist');
 const { route } = require('./route');
 
 const CALENDAR_ACTIONS = new Set(['start', 'propose', 'accept_offer', 'counter_times', 'book', 'group_answer']);
@@ -67,6 +68,7 @@ function sanitizeConstraints(c, todayIso) {
       latest_date: l.length ? l[l.length - 1] : null,
       days_of_week: parts.flatMap((x) => (Array.isArray(x.days_of_week) ? x.days_of_week : [])),
       time_of_day: (parts.find((x) => ['morning', 'afternoon'].includes(x.time_of_day)) || {}).time_of_day,
+      avoid_dates: parts.flatMap(avoidList),
     };
   }
   c = c && typeof c === 'object' ? norm(c) : {};
@@ -75,15 +77,47 @@ function sanitizeConstraints(c, todayIso) {
   let latest = date(c.latest_date);
   if (latest && todayIso && latest < todayIso) latest = null;
   if (earliest && latest && earliest > latest) [earliest, latest] = [latest, earliest];
+  const avoid = cleanAvoidDates(avoidList(c), todayIso);
+  // "Avoid the 11th" read as a window ON the 11th: that window is the mistake.
+  if (earliest && earliest === latest && avoid.includes(earliest)) earliest = latest = null;
   return {
     earliest_date: earliest,
     latest_date: latest,
     days_of_week: U.unique((c.days_of_week || []).map(U.lower).filter((d) => SL.DAY_KEYS.includes(d))),
     time_of_day: ['morning', 'afternoon'].includes(c.time_of_day) ? c.time_of_day : 'any',
+    avoid_dates: avoid,
   };
 }
 
+// Dates the employee or client said not to use. Field-name variants the model
+// sometimes writes are accepted; a single string counts as a list of one.
+function avoidList(x) {
+  if (!x || typeof x !== 'object') return [];
+  const v = ['avoid_dates', 'exclude_dates', 'excluded_dates', 'avoid', 'blackout_dates'].map((k) => x[k]).find((y) => y != null);
+  return Array.isArray(v) ? v : (typeof v === 'string' ? [v] : []);
+}
+
+const MAX_AVOID_DATES = 31;
+function cleanAvoidDates(list, todayIso) {
+  return U.unique((list || [])
+    .filter((d) => typeof d === 'string' && DATE_RE.test(d) && DateTime.fromISO(d).isValid)
+    .filter((d) => !todayIso || d >= todayIso))
+    .sort().slice(0, MAX_AVOID_DATES);
+}
+
+// The window part (dates, days, time of day). Avoided dates aren't a window:
+// they're a thread-long rule, applied as busy days (avoidDates).
 const hasConstraints = (c) => !!(c && (c.earliest_date || c.latest_date || (c.days_of_week || []).length || (c.time_of_day && c.time_of_day !== 'any')));
+const hasAvoid = (c) => !!(c && (c.avoid_dates || []).length);
+
+// Every date this thread must not use: saved on the thread plus anything new in
+// the action being decided. The list only grows over a thread's life.
+function avoidDates(S, ...more) {
+  const t = S.ctx.thread;
+  const of = (a) => (a ? [...((a.constraints || {}).avoid_dates || []), ...(((a.create || {}).constraints || {}).avoid_dates || [])] : []);
+  return cleanAvoidDates([...(((t && t.constraints) || {}).avoid_dates || []), ...(S.avoidNamed || []),
+                          ...[S.action, ...more].flatMap(of)]);
+}
 
 function sanitizeTimes(times) {
   return (Array.isArray(times) ? times : [])
@@ -292,6 +326,7 @@ function slotParams(S, busy, extra = {}) {
     locationType: t.location_type,
     stepMin: U.setting(ctx, 'slot_step_min', 30),
     count: emp.offers_per_round,
+    avoidDates: avoidDates(S),
     ...extra,
   });
 }
@@ -335,7 +370,8 @@ function start(ctx) {
   const t = ctx.thread;
   let prompt;
   if (r.kind === 'new_trigger') {
-    prompt = P.classifyTriggerPrompt({ employeeFirst: emp.first_name, zone, table, from: msg.from_address, subject: msg.subject, body: msg.body_text });
+    prompt = P.classifyTriggerPrompt({ employeeFirst: emp.first_name, zone, table, from: msg.from_address, subject: msg.subject, body: msg.body_text,
+                                       attachments: A.attachmentNames(msg) });
   } else if (r.kind === 'client_reply') {
     const opts = threadOffers(ctx).filter((o) => o.status === 'offered');
     prompt = P.classifyClientPrompt({ employeeFirst: emp.first_name, zone, table, optionsText: F.formatSlotList(opts, zone),
@@ -347,6 +383,9 @@ function start(ctx) {
       someoneSilent: G.isGroup(t) && G.pending(t, t.responses).length > 0 });
   } else if (r.kind === 'employee_in_thread') {
     prompt = P.classifyEmployeeInThreadPrompt({ employeeFirst: emp.first_name, body: msg.body_text });
+  } else if (r.kind === 'task_reply') {
+    S.llm = A.replyPrompt(S);
+    return S;
   }
   S.llm = L.buildRequest(ctx, prompt, { temperature: 0, maxTokens: 4096 });
   return S;
@@ -379,6 +418,7 @@ function interpret(S, resp) {
   else if (k === 'client_reply') S.action = decideClient(S, parsed);
   else if (k === 'employee_confirmation') S.action = decideConfirmation(S, parsed);
   else if (k === 'employee_in_thread') S.action = decideEmployeeInThread(S, parsed);
+  else if (k === 'task_reply') S.action = A.decideReply(S, parsed);
   return prepareCalendar(S);
 }
 
@@ -390,7 +430,14 @@ function decideTrigger(S, parsed) {
   // Model unavailable: don't guess whether Vic asked for scheduling ("Sarah,
   // don't book anything yet" contains the same keywords). Alert Casey instead.
   if (!cls) return { type: 'ignore', disposition: 'ignored_model_unavailable', alert: true };
+  // Not scheduling but another job for Sarah (a report, a lookup…): an assistant task.
+  if (cls.request_kind === 'assistant' && !cls.is_scheduling_request) {
+    const a = A.decideRequest(S, emp);
+    if (a) return a;
+  }
   if (!cls.is_scheduling_request) return { type: 'ignore', disposition: 'ignored_not_scheduling' };
+  // Assistant jobs work without a calendar; scheduling doesn't.
+  if (S.route.calendarBlocked) return { type: 'ignore', disposition: 'ignored_needs_reconnect', notice: 'not_connected' };
 
   const sarah = U.lower(U.setting(ctx, 'sarah_upn', ''));
   const recips = U.unique([...(msg.to_addresses || []), ...(msg.cc_addresses || [])].map(U.lower))
@@ -521,6 +568,7 @@ function decideClient(S, parsed) {
   const today = DateTime.fromISO(ctx.now, { setZone: true }).setZone(emp.timezone).toISODate();
   const times = sanitizeTimes(cls.proposed_times);
   const constraints = sanitizeConstraints(cls.constraints, today);
+  S.avoidNamed = constraints.avoid_dates;   // kept even when the action carries no constraints (an accept)
   if (G.isGroup(t) && (intent === 'accept' || (intent === 'counter' && times.length))) {
     const g = decideGroupAnswer(S, cls, times, constraints, from, names);
     if (g) return g;
@@ -552,9 +600,10 @@ function decideClient(S, parsed) {
       if (hasConstraints(constraints)) return { type: 'propose', reason: 'new_round', constraints };
       // "None of those, anything later?": no usable dates, so offer a fresh
       // round after the last offered day (max_rounds still caps this).
-      return { type: 'propose', reason: 'new_round', constraints, shiftAfterLast: true };
+      // "I can't do the 11th" is no reason to skip ahead: same window, minus that day.
+      return { type: 'propose', reason: 'new_round', constraints, shiftAfterLast: !hasAvoid(constraints) };
     case 'reject_all':
-      return { type: 'propose', reason: 'new_round', constraints, shiftAfterLast: !hasConstraints(constraints) };
+      return { type: 'propose', reason: 'new_round', constraints, shiftAfterLast: !hasConstraints(constraints) && !hasAvoid(constraints) };
     case 'thanks':
       return ack;
     case 'delegate':
@@ -599,6 +648,7 @@ function decideConfirmation(S, parsed) {
   const emp = employeeOf(S);
   const cls = parsed.ok ? parsed.value : { decision: 'unclear', proposed_times: [], constraints: {} };
   const today = DateTime.fromISO(ctx.now, { setZone: true }).setZone(emp.timezone).toISODate();
+  S.avoidNamed = sanitizeConstraints(cls.constraints, today).avoid_dates;   // "No, and not the 11th"
   // A booking is already queued (e.g. waiting for shadow approval): a second
   // YES (or anything else) must not queue another one.
   if ((ctx.open_outbox || []).some((o) => o.kind === 'create_booking')) {
@@ -663,13 +713,25 @@ function act(S, calResp) {
   const handlers = { ignore: doIgnore, start: doStart, propose: doPropose, accept_offer: doAcceptOffer,
                      counter_times: doCounterTimes, book: doBook, escalate: doEscalate, close: doClose,
                      stall: doStall, remind: doRemind, clarify: doClarify, notify_no_clients: doNoClients, ai_reply: doAiReply, logistics_reply: doLogisticsReply,
-                     group_answer: doGroupAnswer, nudge: doNudge };
+                     group_answer: doGroupAnswer, nudge: doNudge, ...A.HANDLERS };
   const h = handlers[a.type];
   if (!h) throw new Error(`unknown action ${a.type}`);
   h(S, a, busy);
+  rememberAvoidDates(S);
 
   requestDraft(S);
   return S;
+}
+
+// Dates to avoid named in a reply that didn't start a new round ("Thursday
+// works; I can't do the 11th") still belong on the thread, for any later round.
+function rememberAvoidDates(S) {
+  const t = S.ctx.thread;
+  const set = S.plan.thread.set;
+  if (!t || !S.plan.thread.id || set.constraints) return;
+  const saved = (t.constraints || {}).avoid_dates || [];
+  const all = avoidDates(S);
+  if (all.length > saved.length) set.constraints = { ...(t.constraints || {}), avoid_dates: all };
 }
 
 function requestDraft(S) {
@@ -959,7 +1021,7 @@ function doPropose(S, a, busy) {
   }
 
   if (t.state !== 'PROPOSED') S.plan.thread.transitions.push('PROPOSED');
-  Object.assign(S.plan.thread.set, { round_count: rounds + 1, constraints });
+  Object.assign(S.plan.thread.set, { round_count: rounds + 1, constraints: { ...constraints, avoid_dates: avoidDates(S, a) } });
   // New times: the group answers afresh (a follow-up re-shares the same round's times).
   if (G.isGroup(t) && a.reason !== 'followup') S.plan.thread.set.responses = {};
   if (a.reason === 'followup') S.plan.thread.set.followup_sent = true;
@@ -1296,6 +1358,8 @@ function doNoClients(S) {
 // retry with the problem spelled out, before the fixed template is used.
 function finish(S, resp) {
   if (S.done) return S;
+  // An assistant request: the model's answer in this slot is the brief.
+  if (S.assist && S.assist.stage === 'brief') A.finishBrief(S, resp);
   if (S.email) {
     const e = S.email;
     let body = null;

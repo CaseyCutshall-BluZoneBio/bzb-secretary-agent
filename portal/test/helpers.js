@@ -40,7 +40,7 @@ function employeeRow(over = {}) {
 function fakeDb({ employees = [], config = {} } = {}) {
   const S = {
     employees: new Map(employees.map((e) => [e.id, { ...e }])),
-    tokens: new Map(), sessions: new Map(), calls: [],
+    tokens: new Map(), sessions: new Map(), bzbaiKeys: new Map(), calls: [],
     config: { mode: 'live', internal_domains: ['bluzonebio.com'], alert_address: 'casey@bluzonebio.com', portal_admins: [],
               sarah_upn: 'sarah.johnson@bluzonebio.com', ...config },
   };
@@ -90,6 +90,26 @@ function fakeDb({ employees = [], config = {} } = {}) {
       return s ? { csrf: s.csrf, employee: { ...S.employees.get(s.id) } } : null;
     },
     sessionDelete: async (hash) => { rec('sessionDelete'); S.sessions.delete(hash); },
+    bzbaiKeyGet: async (id) => {
+      const k = S.bzbaiKeys.get(id);
+      return k ? { key_id: k.key_id, iv: k.iv, ciphertext: k.ciphertext, tag: k.tag } : null;
+    },
+    bzbaiKeyInfo: async (id) => {
+      const k = S.bzbaiKeys.get(id);
+      return k ? { hint: k.hint, set_at: '2026-11-20T00:00:00Z', updated_at: '2026-11-20T00:00:00Z', last_ok_at: k.last_ok_at || null, last_error: k.last_error || null } : null;
+    },
+    bzbaiKeyPut: async (id, r) => {
+      rec('bzbaiKeyPut', id, Object.keys(r).sort());
+      const old = S.bzbaiKeys.get(id) || {};
+      S.bzbaiKeys.set(id, { ...old, ...r, hint: 'hint' in r ? r.hint : old.hint, last_error: 'hint' in r ? null : old.last_error });
+    },
+    bzbaiKeyDelete: async (id) => { rec('bzbaiKeyDelete', id); S.bzbaiKeys.delete(id); },
+    bzbaiKeyIds: async () => [...S.bzbaiKeys.keys()],
+    bzbaiKeyStatus: async (id, error) => {
+      rec('bzbaiKeyStatus', id, error);
+      const k = S.bzbaiKeys.get(id);
+      if (k) Object.assign(k, { last_error: error, ...(error ? {} : { last_ok_at: '2026-11-23T00:00:00Z' }) });
+    },
   };
   return db;
 }
@@ -181,15 +201,41 @@ const silentLogger = () => {
   return { lines, info: add('info'), warn: add('warn'), error: add('error') };
 };
 
+// A fake BZB AI client (the shape of src/bzbai.js). `answers[op]` is an object
+// or a function (args, key) → result; every call is recorded with the key used.
+function fakeBzbai(answers = {}) {
+  const B = { calls: [] };
+  const defaults = {
+    check: (args, key) => (key === 'sk-good-key-1234' || key === 'sk-other-key-9999' ? { ok: true } : { ok: false, status: 401, code: 'KeyRejected', message: 'invalid key' }),
+    start: { ok: true, chat_id: 'CH1', message_id: 'M1', task_id: 'T1' },
+    continue: { ok: true, chat_id: 'CH1', message_id: 'M2', task_id: 'T2' },
+    status: { ok: true, done: true, content: 'Built it.', error: null, steps: [{ name: 'run_command', arguments: '{}', status: 'completed', result: 'WROTE r1.docx' }] },
+    stop: { ok: true },
+    home: { ok: true, home: '/home/b1c04131' },
+    mkdir: { ok: true },
+    upload: { ok: true, path: '/home/b1c04131/sarah/7/notes.docx', size: 4 },
+    list: { ok: true, entries: [{ name: 'r1.docx', type: 'file', size: 4, modified: 1 }] },
+    file: { ok: true, bytes: Buffer.from('PK\u0003\u0004'), content_type: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document' },
+  };
+  for (const op of Object.keys(defaults)) {
+    B[op] = async (key, args) => {
+      B.calls.push({ op, key, args });
+      const a = op in answers ? answers[op] : defaults[op];
+      return typeof a === 'function' ? a(args, key) : a;
+    };
+  }
+  return B;
+}
+
 // Start both servers on ephemeral ports.
-async function startPortal({ config = testConfig(), db = fakeDb({ employees: [employeeRow()] }), msal = fakeMsal(), graph = defaultGraph(), now } = {}) {
+async function startPortal({ config = testConfig(), db = fakeDb({ employees: [employeeRow()] }), msal = fakeMsal(), graph = defaultGraph(), bzbai = null, now } = {}) {
   const logger = silentLogger();
   const keyRing = createKeyRing(config.tokenKeys);
   const tokens = createTokenService({ db, keyRing, msalFactory: msal.factory, logger });
   const cfg = { ...config, publicPort: 0, brokerPort: 0 };
-  const app = build({ config: cfg, db, tokens, graph, msalFactory: msal.factory, keyRing, logger, now });
+  const app = build({ config: cfg, db, tokens, graph, msalFactory: msal.factory, keyRing, bzbai, logger, now });
   await app.listen();
-  return { app, config: cfg, db, msal, graph, logger, keyRing, tokens,
+  return { app, config: cfg, db, msal, graph, bzbai, logger, keyRing, tokens,
            publicPort: app.publicServer.address().port, brokerPort: app.brokerServer.address().port };
 }
 
@@ -230,6 +276,6 @@ async function csrfFor(P, cookie) {
 }
 
 module.exports = {
-  TENANT, OTHER_TENANT, OID, KEY1, KEY2, ME, testConfig, employeeRow, fakeDb, fakeMsal, authResult, fakeGraph, defaultGraph,
+  TENANT, OTHER_TENANT, OID, KEY1, KEY2, ME, testConfig, employeeRow, fakeDb, fakeMsal, fakeBzbai, authResult, fakeGraph, defaultGraph,
   silentLogger, startPortal, request, form, cookieValue, signIn, csrfFor,
 };

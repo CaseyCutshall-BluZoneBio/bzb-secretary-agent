@@ -10,6 +10,8 @@
 //   Sarah · Timers     every 15 min: housekeeping + follow-up / stall / reminder events
 //   Sarah · Review     shadow-mode approve/reject page (tailnet only)
 //   Sarah · Errors     error workflow for all of the above: email Casey
+//   Sarah · Tasks      every minute: claim due assistant tasks → Task step for each
+//   Sarah · Task step  one task: src/tasks.js decides; broker / Graph / LLM / SQL calls in a loop
 const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
@@ -30,6 +32,8 @@ const ID = {
   timers: 'SarahTimers00001',
   review: 'SarahReview00001',
   errors: 'SarahErrors00001',
+  tasks: 'SarahTasks000001',
+  taskstep: 'SarahTaskStep001',
 };
 const CRED = {
   postgres: { id: 'SchedPostgres001', name: 'Sarah · Postgres (sched_agent)' },
@@ -207,7 +211,7 @@ return { json: { ok: true, cursor: s.cursor, ids: s.ids, more: s.more, settings 
     code(W, 'Fan out', [1320, 180], `
 const out = [];
 for (const item of $input.all()) {
-  for (const id of item.json.ids) out.push({ json: { id, url: lib.poller.messageUrl(item.json.settings, id) } });
+  for (const id of item.json.ids) out.push({ json: { id, url: lib.poller.messageUrl(item.json.settings, id), settings: item.json.settings } });
 }
 return out;`, { perItem: false, lib: 'poller' }),
     http(W, 'Graph: get message', [1540, 180], {
@@ -219,7 +223,21 @@ if (r.error || r.statusCode !== 200) {
   if (r.statusCode === 404) return { json: { skip: true } };          // deleted between delta and fetch
   throw new Error('Graph get message failed: ' + lib.poller.describeGraphFailure(r));
 }
-return { json: { msg: lib.poller.normalizeMessage(r.body) } };`, { lib: 'poller' }),
+const msg = lib.poller.normalizeMessage(r.body);
+const settings = $('Fan out').item.json.settings;
+return { json: { msg, attachments_url: msg.has_attachments ? lib.poller.attachmentsUrl(settings, msg.graph_message_id) : null } };`, { lib: 'poller' }),
+    // Names and sizes of attachments (assistant tasks), only when there are some.
+    ifNode(W, 'Attachments?', [1870, 60], '$json.attachments_url != null'),
+    http(W, 'Graph: attachments', [1980, -60], {
+      method: 'GET', url: '={{ $json.attachments_url }}', cred: 'graph',
+    }),
+    code(W, 'Add attachments', [2090, -60], `
+const r = $json;
+const msg = $('Normalize').item.json.msg;
+// Listing failed: store the email anyway, without the list (the work itself
+// re-reads attachments when it starts).
+if (r.error || r.statusCode !== 200) return { json: { msg: { ...msg, attachments: [] } } };
+return { json: { msg: { ...msg, attachments: lib.poller.parseAttachments(r.body && r.body.value) } } };`, { lib: 'poller' }),
     pg(W, 'Ingest', [1980, 180],
       `SELECT sched.ingest_message($1::jsonb) AS r;`, `[ JSON.stringify($json.msg || {}) ]`),
     ifNode(W, 'Process?', [2200, 180], '$json.r.process === true'),
@@ -236,7 +254,9 @@ return { json: { type: 'message', message_id: $json.r.id } };`, { withLib: false
     ['Delta URL', 'Graph: inbox delta'], ['Graph: inbox delta', 'Split'],
     // v1 execution order: the top branch (processing) runs to completion before the cursor is saved
     ['Split', 'Fan out'], ['Split', 'Save cursor'],
-    ['Fan out', 'Graph: get message'], ['Graph: get message', 'Normalize'], ['Normalize', 'Ingest'],
+    ['Fan out', 'Graph: get message'], ['Graph: get message', 'Normalize'], ['Normalize', 'Attachments?'],
+    ['Attachments?', 'Graph: attachments', 0], ['Attachments?', 'Ingest', 1],
+    ['Graph: attachments', 'Add attachments'], ['Add attachments', 'Ingest'],
     ['Ingest', 'Process?'], ['Process?', 'Event'], ['Event', 'Run processor'],
     ['Save cursor', 'Release lease'],
   ];
@@ -332,7 +352,8 @@ function executor() {
     code(W, 'Build request', [440, 300], `
 const item = $json.item;
 return { json: { item, req: lib.executor.firstRequest(item) } };`, { lib: 'executor' }),
-    ifNode(W, 'Call Graph?', [660, 300], '$json.req != null'),
+    // null: waiting for approval; invalid: fails without a call (e.g. attachments too large)
+    ifNode(W, 'Call Graph?', [660, 300], '$json.req != null && !$json.req.invalid'),
     // Calendar work for a delegated employee goes to the portal's broker, which
     // calls Graph with that employee's token. Always a POST with a JSON body.
     ifNode(W, 'Via broker?', [880, 180], '$json.req.broker === true'),
@@ -478,9 +499,79 @@ return { json: { url: s.graph + '/users/' + encodeURIComponent(s.sarah) + '/send
 }
 
 // ---------------------------------------------------------------------------
+// Tasks: assistant tasks (src/tasks.js, src/assist.js; docs/08-decisions.md D28)
+// ---------------------------------------------------------------------------
+function tasks() {
+  const W = 'tasks';
+  const nodes = [
+    schedule(W, 'Every minute', [0, 300], 1),
+    // Up to five due tasks, each claimed for five minutes (nothing in dry_run / off).
+    pg(W, 'Claim', [220, 300], `SELECT x AS item FROM sched.task_claim_due(5) x;`),
+    execWf(W, 'Run task step', [440, 300], 'taskstep', { wait: true, each: true, continueOnFail: true }),
+    // A crashed step: counted on the task; the third in a row hands it back (task_error).
+    pg(W, 'Note failures', [660, 300], `SELECT sched.task_error($1::jsonb) AS r;`,
+      `[ $json.error ? JSON.stringify({ task_id: $('Claim').item.json.item.task.id, error: String(($json.error && $json.error.message) || $json.error) }) : null ]`),
+    execWf(W, 'Kick executor', [880, 300], 'executor', { wait: false, each: false }),
+  ];
+  const pairs = [['Every minute', 'Claim'], ['Claim', 'Run task step'], ['Run task step', 'Note failures'], ['Note failures', 'Kick executor']];
+  return workflow(W, 'Sarah · Tasks', nodes, pairs,
+    { description: 'Every minute: claims due assistant tasks (start / check on BZB AI / remind) and runs Task step for each.' });
+}
+
+// One task. src/tasks.js decides each step; the calls it asks for (all of one
+// kind per round) go through the matching node, and the results come back to
+// it, until it returns the final plan.
+function taskstep() {
+  const W = 'taskstep';
+  const nodes = [
+    subTrigger(W, 'Task in', [0, 300]),
+    code(W, 'Begin', [220, 300], `
+return { json: { T: lib.tasks.begin($json.item), results: null } };`),
+    code(W, 'Step', [440, 300], `
+return { json: lib.tasks.step($json.T, $json.results) };`),
+    ifNode(W, 'Calls?', [660, 300], '$json.calls != null && $json.calls.length > 0'),
+    code(W, 'Fan out', [880, 180], `
+const s = $input.first().json;
+return s.calls.map((call, i) => ({ json: { call, i }, pairedItem: { item: 0 } }));`, { perItem: false, withLib: false }),
+    ifNode(W, 'Broker?', [1100, 180], "$json.call.kind === 'broker'"),
+    // The portal's broker: BZB AI with the employee's own key, or their calendar.
+    http(W, 'Broker call', [1320, 0], {
+      method: 'POST', url: '={{ $json.call.url }}', body: 'JSON.stringify($json.call.body)', cred: 'portal', timeout: 90000,
+    }),
+    ifNode(W, 'Graph?', [1320, 240], "$json.call.kind === 'graph'"),
+    http(W, 'Graph call', [1540, 120], { method: 'GET', url: '={{ $json.call.url }}', cred: 'graph', timeout: 90000 }),
+    ifNode(W, 'LLM?', [1540, 360], "$json.call.kind === 'llm'"),
+    http(W, 'LLM call', [1760, 240], {
+      method: 'POST', url: '={{ $json.call.url }}', body: 'JSON.stringify($json.call.body)', cred: 'llm', timeout: 180000,
+    }),
+    pg(W, 'SQL call', [1760, 480], `SELECT sched.task_exec($1::jsonb) AS r;`, `[ JSON.stringify($json.call.payload) ]`),
+    code(W, 'Gather', [1980, 300], `
+// Every result of this round, in call order, back to the engine.
+const items = $input.all();
+const results = items.map((it, idx) => {
+  const c = $('Fan out').itemMatching(idx).json;
+  return { i: c.i, kind: c.call.kind, res: lib.tasks.unwrap(c.call.kind, it.json) };
+}).sort((a, b) => a.i - b.i);
+return [{ json: { T: $('Step').itemMatching(0).json.T, results }, pairedItem: { item: 0 } }];`, { perItem: false }),
+    pg(W, 'Apply plan', [880, 460], `SELECT sched.apply_plan($1::jsonb) AS result;`, `[ JSON.stringify($json.final) ]`),
+  ];
+  const pairs = [
+    ['Task in', 'Begin'], ['Begin', 'Step'], ['Step', 'Calls?'],
+    ['Calls?', 'Fan out', 0], ['Calls?', 'Apply plan', 1],
+    ['Fan out', 'Broker?'], ['Broker?', 'Broker call', 0], ['Broker?', 'Graph?', 1],
+    ['Graph?', 'Graph call', 0], ['Graph?', 'LLM?', 1],
+    ['LLM?', 'LLM call', 0], ['LLM?', 'SQL call', 1],
+    ['Broker call', 'Gather'], ['Graph call', 'Gather'], ['LLM call', 'Gather'], ['SQL call', 'Gather'],
+    ['Gather', 'Step'],
+  ];
+  return workflow(W, 'Sarah · Task step', nodes, pairs,
+    { description: 'One assistant task: start BZB AI, check on it, collect the result, Sarah\'s own check, deliver (src/tasks.js).' });
+}
+
+// ---------------------------------------------------------------------------
 function main() {
   fs.mkdirSync(OUT, { recursive: true });
-  const all = { poller, processor, executor, timers, review, errors };
+  const all = { poller, processor, executor, timers, review, errors, tasks, taskstep };
   for (const [key, fn] of Object.entries(all)) {
     const wf = fn();
     const file = path.join(OUT, `${key}.json`);

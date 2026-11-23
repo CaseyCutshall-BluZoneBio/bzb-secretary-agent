@@ -74,6 +74,28 @@ The poller then resyncs, and anything older than `processing_start_at` is logged
 **Model misbehaving** (lots of `draft_source = template`, or escalations saying "couldn't interpret"):
 Check the LiteLLM logs for the Scheduling Agent key. Look at `sched.messages.model_raw` for the raw output. If the model rejects `response_format`, set `llm_json_schema` to `false`. To take the model out of client wording entirely while you fix it, set `llm_drafting` to `false`: templates only, classification unchanged.
 
+## Assistant tasks (BZB AI)
+
+```sql
+SELECT id, employee_id, type, state, title, round, needs_human_reason, updated_at
+  FROM sched.tasks ORDER BY id DESC LIMIT 20;
+SELECT at, from_state, to_state, note FROM sched.task_events WHERE task_id = <n> ORDER BY at;
+SELECT bzbai FROM sched.tasks WHERE id = <n>;        -- chat id, run, dir, errors, the engine's log
+SELECT id, round, name, role, octet_length(bytes) FROM sched.task_files WHERE task_id = <n>;
+```
+
+- **Turn it off:** `UPDATE sched.settings SET value = 'false' WHERE key = 'assistant_enabled';`. New requests are then treated as before ("not scheduling"); running tasks finish.
+- **Someone says Sarah never answered.** Check `sched.messages` for their email's `disposition`:
+  - `assistant_no_key`: they got a "BZB AI key" email; they add it at the portal's `/bzb-ai` page.
+  - `assistant_unclear`: she asked them to rephrase.
+  - `ignored_not_scheduling`: `assistant_enabled` is off, or the classifier didn't see a request.
+- **A task is stuck in `WORKING`.** Look at `bzbai` (log, `polls`, `errors`). BZB AI's local model handles one request at a time, so a long chat can hold it. After `bzbai_deadline_min` the run is stopped and handed back on its own. The employee can find the chat in their own BZB AI history ("Sarah · <title>").
+- **`NEEDS_HUMAN`:** the reason is in `needs_human_reason`, and the employee got a "Needs you" email. A reply with changes restarts it.
+- **"BZB AI didn't accept your key":** the employee replaced or deleted their key in BZB AI (one key per person; a new one replaces the old). They save the current one at `/bzb-ai`.
+- **`[Sarah] Task #n failed`:** the Task step workflow crashed three times on it. Open the n8n execution; the task is handed back.
+- **After an Open WebUI upgrade:** Sarah drives BZB AI through the same internal interface its chat window uses (D28). Send her one small request ("make a one-page memo titled Test") and check it comes back. If it doesn't, turn `assistant_enabled` off until `portal/src/bzbai.js` is updated.
+- **Shadow mode:** emails to people outside BZB still wait for review. Rejecting one hands the task back to the employee.
+
 ## Portal and delegated calendars
 
 **Someone says "Sarah lost access to my calendar".** They got "Action needed: reconnect" once. They reconnect at the portal's `/connect` (two clicks). On the admin page their row goes back to "OK". Threads that hit the dead token are already `NEEDS_VIC` and stay theirs; Sarah doesn't resume them. Their "Hold" blocks stay until they reconnect: the releases wait in the outbox as `pending` and run by themselves afterwards. Why it died is in `employees.reconnect_reason` (an AADSTS code). If it recurs on a schedule, check Conditional Access sign-in frequency (`docs/09-portal.md` §9).

@@ -11,6 +11,7 @@ const { checkIdentity } = require('../src/identity');
 const { classifyMsalError } = require('../src/tokens');
 const { scrub } = require('../src/log');
 const { rotate } = require('../bin/rotate-keys');
+const { bzbaiAad } = require('../src/crypto');
 const H = require('./helpers');
 
 // ---------------------------------------------------------------------------
@@ -50,12 +51,23 @@ test('key rotation: everything is re-encrypted with the new key; the old key can
   const old = createKeyRing(`k1:${H.KEY1}`);
   await db.tokenPut(2, { home_account_id: 'h2', ...old.encrypt('cache-2', tokenAad(2)) });
   await db.tokenPut(3, { home_account_id: 'h3', ...old.encrypt('cache-3', tokenAad(3)) });
+  await db.bzbaiKeyPut(2, { ...old.encrypt('sk-bzbai-2', bzbaiAad(2)), hint: 'ai-2' });
+  await db.bzbaiKeyStatus(2, 'BZB AI refused the key (HTTP 401)');
   const both = createKeyRing(`k2:${H.KEY2},k1:${H.KEY1}`);
-  assert.deepEqual(await rotate({ db, keyRing: both }), { rotated: 2, already_current: 0, failed: [] });
+  assert.deepEqual(await rotate({ db, keyRing: both }),
+    { rotated: 2, already_current: 0, failed: [], bzbai_keys: { rotated: 1, already_current: 0, failed: [] } });
   const onlyNew = createKeyRing(`k2:${H.KEY2}`);
   assert.equal(onlyNew.decrypt(await db.tokenGet(2), tokenAad(2)), 'cache-2');
   assert.equal((await db.tokenGet(3)).home_account_id, 'h3');
-  assert.deepEqual(await rotate({ db, keyRing: both }), { rotated: 0, already_current: 2, failed: [] });
+  assert.equal(onlyNew.decrypt(await db.bzbaiKeyGet(2), bzbaiAad(2)), 'sk-bzbai-2');
+  const info = await db.bzbaiKeyInfo(2);
+  assert.equal(info.hint, 'ai-2', 'rotation keeps the hint');
+  assert.match(info.last_error, /401/, 'and the error note');
+  assert.deepEqual(await rotate({ db, keyRing: both }),
+    { rotated: 0, already_current: 2, failed: [], bzbai_keys: { rotated: 0, already_current: 1, failed: [] } });
+  // the two secrets of one employee can't stand in for each other
+  const aiRow = await db.bzbaiKeyGet(2);
+  assert.throws(() => onlyNew.decrypt(aiRow, tokenAad(2)));
 });
 
 test('sealed sign-in state: round trip, tamper-proof, secret-bound', () => {

@@ -23,11 +23,11 @@
 #      "not authorized".
 # =============================================================================
 
-$AppId       = "<application-client-id>"
-$SpObjectId  = "<enterprise-app-object-id>"
-$CaseyUpn    = "<casey-upn>@bluzonebio.com"     # Full Access to Sarah's mailbox for shadow-mode review
+$AppId       = "78410cc1-8884-4ea6-9a56-bb03d7c003c3"
+$SpObjectId  = "1a7ec2f3-9a95-4137-8be5-78a856536e73"
+$CaseyUpn    = "casey.cutshall@bluzonebio.com"     # Full Access to Sarah's mailbox for shadow-mode review
 $SarahUpn    = "sarah.johnson@bluzonebio.com"
-$CheckUpns   = @("vic@bluzonebio.com", "brad")  # other mailboxes for the final check: must show nothing in scope
+$CheckUpns   = @("vic.suarez@bluzonebio.com")  # other mailboxes for the final check: must show nothing in scope
 
 Connect-ExchangeOnline
 

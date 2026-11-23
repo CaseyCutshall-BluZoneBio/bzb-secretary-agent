@@ -1,0 +1,193 @@
+{
+  "id": "SarahTasks000001",
+  "name": "Sarah · Tasks",
+  "active": false,
+  "isArchived": false,
+  "nodes": [
+    {
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "minutes",
+              "minutesInterval": 1
+            }
+          ]
+        }
+      },
+      "id": "42c86cab-8144-4d3f-a9f7-37c9fb8e8052",
+      "name": "Every minute",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [
+        0,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "SELECT x AS item FROM sched.task_claim_due(5) x;",
+        "options": {}
+      },
+      "id": "89e32a98-f0dd-41be-aec8-498d2fe5dc07",
+      "name": "Claim",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.6,
+      "position": [
+        220,
+        300
+      ],
+      "credentials": {
+        "postgres": {
+          "id": "SchedPostgres001",
+          "name": "Sarah · Postgres (sched_agent)"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "source": "database",
+        "workflowId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "SarahTaskStep001"
+        },
+        "workflowInputs": {
+          "mappingMode": "defineBelow",
+          "value": {},
+          "matchingColumns": [],
+          "schema": [],
+          "attemptToConvertTypes": false,
+          "convertFieldsToString": true
+        },
+        "mode": "each",
+        "options": {
+          "waitForSubWorkflow": true
+        }
+      },
+      "id": "e4205edb-fec8-4a18-adda-f217b861cf2d",
+      "name": "Run task step",
+      "type": "n8n-nodes-base.executeWorkflow",
+      "typeVersion": 1.2,
+      "position": [
+        440,
+        300
+      ],
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "SELECT sched.task_error($1::jsonb) AS r;",
+        "options": {
+          "queryReplacement": "={{ [ $json.error ? JSON.stringify({ task_id: $('Claim').item.json.item.task.id, error: String(($json.error && $json.error.message) || $json.error) }) : null ] }}"
+        }
+      },
+      "id": "45a1a33b-2061-4d02-af3f-913b4d7e7542",
+      "name": "Note failures",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.6,
+      "position": [
+        660,
+        300
+      ],
+      "credentials": {
+        "postgres": {
+          "id": "SchedPostgres001",
+          "name": "Sarah · Postgres (sched_agent)"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "source": "database",
+        "workflowId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "SarahExecutor001"
+        },
+        "workflowInputs": {
+          "mappingMode": "defineBelow",
+          "value": {},
+          "matchingColumns": [],
+          "schema": [],
+          "attemptToConvertTypes": false,
+          "convertFieldsToString": true
+        },
+        "mode": "once",
+        "options": {
+          "waitForSubWorkflow": false
+        }
+      },
+      "id": "bc10b048-425f-4bab-a3c6-23a7911061c2",
+      "name": "Kick executor",
+      "type": "n8n-nodes-base.executeWorkflow",
+      "typeVersion": 1.2,
+      "position": [
+        880,
+        300
+      ]
+    }
+  ],
+  "connections": {
+    "Every minute": {
+      "main": [
+        [
+          {
+            "node": "Claim",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Claim": {
+      "main": [
+        [
+          {
+            "node": "Run task step",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Run task step": {
+      "main": [
+        [
+          {
+            "node": "Note failures",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Note failures": {
+      "main": [
+        [
+          {
+            "node": "Kick executor",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1",
+    "saveDataErrorExecution": "all",
+    "saveDataSuccessExecution": "all",
+    "saveManualExecutions": true,
+    "callerPolicy": "workflowsFromSameOwner",
+    "errorWorkflow": "SarahErrors00001"
+  },
+  "pinData": {},
+  "meta": {
+    "templateCredsSetupCompleted": true,
+    "description": "Every minute: claims due assistant tasks (start / check on BZB AI / remind) and runs Task step for each."
+  },
+  "tags": []
+}

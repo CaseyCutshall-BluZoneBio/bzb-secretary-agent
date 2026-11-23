@@ -104,7 +104,7 @@ else
   [[ "$res" == *db=yes* ]] && ok "n8n reaches the database (db)" || bad "n8n can't resolve db" "add the bzb-ai_default network to n8n (docs/04-n8n-setup.md §1)"
   [[ "$res" == *litellm=yes* ]] && ok "n8n reaches LiteLLM (litellm)" || bad "n8n can't resolve litellm" "same network fix as above"
   cnt=$(cd "$N8N_DIR" && docker compose exec -T n8n n8n list:workflow 2>/dev/null | grep -c 'Sarah ·')
-  [ "$cnt" = "6" ] && ok "6 Sarah workflows imported" || bad "Sarah workflows: $cnt of 6" "import + publish (docs/04-n8n-setup.md §3)"
+  [ "$cnt" = "8" ] && ok "8 Sarah workflows imported" || bad "Sarah workflows: $cnt of 8" "import + publish (docs/04-n8n-setup.md §3)"
   if [ -n "$LLMKEY" ]; then
     model=$(sql "SELECT sched.setting_text('llm_model')")
     out=$(n8n_node "fetch('http://litellm:4000/v1/chat/completions',{method:'POST',headers:{'Content-Type':'application/json',Authorization:'Bearer $LLMKEY'},body:JSON.stringify({model:'$model',max_tokens:5,messages:[{role:'user',content:'Say OK'}]})}).then(async r=>console.log(r.status,(await r.text()).slice(0,160)),e=>console.log('ERR',e.message))")

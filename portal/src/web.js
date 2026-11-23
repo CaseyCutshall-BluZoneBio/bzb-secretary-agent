@@ -8,7 +8,7 @@ const fs = require('fs');
 const path = require('path');
 const V = require('./views');
 const { COOKIE, parseCookies, readForm, responder, createRateLimiter, socketAddress } = require('./http');
-const { createSealer, randomToken, sha256, safeEqual, tokenAad } = require('./crypto');
+const { createSealer, randomToken, sha256, safeEqual, tokenAad, bzbaiAad } = require('./crypto');
 const { checkIdentity } = require('./identity');
 const { validateSettings, prefillFromMailboxSettings } = require('./settings');
 const { SIGNIN_SCOPES, CONNECT_SCOPES } = require('./msal');
@@ -21,7 +21,7 @@ const ME_SELECT = '/me?$select=id,userPrincipalName,mail,displayName,givenName,u
 const pkceChallenge = (verifier) => crypto.createHash('sha256').update(verifier).digest('base64url');
 const lower = (s) => String(s || '').trim().toLowerCase();
 
-function createPublicApp({ config, db, tokens, graph, msalFactory, keyRing, logger, now = () => Date.now() }) {
+function createPublicApp({ config, db, tokens, graph, msalFactory, keyRing, bzbai = null, logger, now = () => Date.now() }) {
   const sealer = createSealer(config.sessionSecret);
   const limit = { login: createRateLimiter(config.rateLimit), callback: createRateLimiter(config.rateLimit) };
 
@@ -128,6 +128,39 @@ function createPublicApp({ config, db, tokens, graph, msalFactory, keyRing, logg
     return r.redirect('/settings?m=connected');
   }
 
+  // The BZB AI key: save (checked against BZB AI first), test, remove. The key
+  // is never written back into a page, a log line or a redirect.
+  async function bzbaiPost(r, base, emp, form) {
+    const again = async (status, error) => r.html(status, V.bzbaiPage({ ...base, flash: null, info: await db.bzbaiKeyInfo(emp.id), configured: !!bzbai, error }));
+    if (form.action === 'remove') {
+      await db.bzbaiKeyDelete(emp.id);
+      logger.info('bzbai_key_removed', { employee_id: emp.id });
+      return r.redirect('/bzb-ai?m=bzbai_removed');
+    }
+    if (!bzbai) return again(503, 'BZB AI isn\'t connected to Sarah yet. Ask your admin.');
+    if (form.action === 'test') {
+      const rec = await db.bzbaiKeyGet(emp.id);
+      if (!rec) return r.redirect('/bzb-ai');
+      let key;
+      try { key = keyRing.decrypt(rec, bzbaiAad(emp.id)); } catch (_) { return r.redirect('/bzb-ai?m=bzbai_bad'); }
+      const c = await bzbai.check(key);
+      if (c.ok) { await db.bzbaiKeyStatus(emp.id, null); return r.redirect('/bzb-ai?m=bzbai_ok'); }
+      if (c.code === 'KeyRejected') { await db.bzbaiKeyStatus(emp.id, `BZB AI refused the key (HTTP ${c.status})`); return r.redirect('/bzb-ai?m=bzbai_bad'); }
+      return r.redirect('/bzb-ai?m=bzbai_unreachable');
+    }
+    if (form.action !== 'save') return r.redirect('/bzb-ai');
+    const key = String(form.api_key || '').trim();
+    if (key.length < 8 || key.length > 300 || /\s/.test(key)) return again(400, 'That doesn\'t look like a BZB AI API key. Copy the whole key and paste it again.');
+    const c = await bzbai.check(key);
+    if (!c.ok) {
+      if (c.code === 'KeyRejected') return again(400, 'BZB AI didn\'t accept that key. Check you copied all of it, from your own account.');
+      return again(503, 'Couldn\'t reach BZB AI to check the key. Try again in a minute.');
+    }
+    await db.bzbaiKeyPut(emp.id, { ...keyRing.encrypt(key, bzbaiAad(emp.id)), hint: key.slice(-4), last_ok_at: new Date(now()).toISOString() });
+    logger.info('bzbai_key_saved', { employee_id: emp.id });
+    return r.redirect('/bzb-ai?m=bzbai_saved');
+  }
+
   async function authed(req, r, url, sess) {
     const { employee: emp, csrf } = sess;
     const cfg = await db.config();
@@ -136,7 +169,8 @@ function createPublicApp({ config, db, tokens, graph, msalFactory, keyRing, logg
     const p = url.pathname;
 
     if (req.method === 'GET') {
-      if (p === '/') return r.html(200, V.homePage(base));
+      if (p === '/') return r.html(200, V.homePage({ ...base, bzbai: await db.bzbaiKeyInfo(emp.id) }));
+      if (p === '/bzb-ai') return r.html(200, V.bzbaiPage({ ...base, info: await db.bzbaiKeyInfo(emp.id), configured: !!bzbai }));
       if (p === '/login') return r.redirect('/');
       if (p === '/connect') return r.html(200, V.connectPage(base));
       if (p === '/settings') return r.html(200, V.settingsPage(base));
@@ -168,6 +202,7 @@ function createPublicApp({ config, db, tokens, graph, msalFactory, keyRing, logg
       await db.setPaused(emp.id, pause);
       return r.redirect(`/?m=${pause ? 'paused' : 'resumed'}`);
     }
+    if (p === '/bzb-ai') return bzbaiPost(r, base, emp, form);
     if (p === '/test-email') {
       const q = await db.queueTestMail(emp.id);
       return r.redirect(`/?m=${q && q.status === 'pending' ? 'test_sent' : 'test_not_sent'}`);

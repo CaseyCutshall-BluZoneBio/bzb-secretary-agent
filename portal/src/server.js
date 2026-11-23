@@ -15,6 +15,7 @@ const { createMsalFactory } = require('./msal');
 const { createTokenService } = require('./tokens');
 const { createPublicApp } = require('./web');
 const { createBrokerApp } = require('./broker');
+const { createBzbai } = require('./bzbai');
 const { startKeepalive } = require('./keepalive');
 
 function build(deps) {
@@ -46,10 +47,11 @@ async function main() {
   const graph = createGraph({ baseUrl: config.graphBaseUrl });
   const msalFactory = createMsalFactory(config, logger);
   const tokens = createTokenService({ db, keyRing, msalFactory, logger });
-  const app = build({ config, db, tokens, graph, msalFactory, keyRing, logger });
+  const bzbai = config.bzbaiBaseUrl ? createBzbai({ baseUrl: config.bzbaiBaseUrl }) : null;
+  const app = build({ config, db, tokens, graph, msalFactory, keyRing, bzbai, logger });
   await app.listen();
   startKeepalive({ db, tokens, logger, hours: config.keepaliveHours });
-  logger.info('portal_started', { origin: config.origin, public_port: config.publicPort, broker_port: config.brokerPort });
+  logger.info('portal_started', { origin: config.origin, public_port: config.publicPort, broker_port: config.brokerPort, bzbai: !!bzbai });
   const stop = () => app.close().then(() => pool.end()).then(() => process.exit(0));
   process.on('SIGTERM', stop);
   process.on('SIGINT', stop);

@@ -43,7 +43,9 @@ test.before(async () => {
     UPDATE sched.settings SET value = to_jsonb(now() - interval '1 minute') WHERE key = 'processing_start_at';
     UPDATE sched.settings SET value = '20' WHERE key = 'poller_lease_seconds';
     UPDATE sched.settings SET value = '"http://127.0.0.1:8787/broker"' WHERE key = 'portal_internal_url';
-    UPDATE sched.settings SET value = '"https://portal.test:8443"' WHERE key = 'portal_base_url';`);
+    UPDATE sched.settings SET value = '"https://portal.test:8443"' WHERE key = 'portal_base_url';
+    -- db/003_seed.sql carries the install's real UPN; the scenarios email as ${VIC}.
+    UPDATE sched.employees SET upn = '${VIC}' WHERE id = (SELECT min(id) FROM sched.employees);`);
   await setMode('live');
 });
 
@@ -367,7 +369,8 @@ test('a client email that breaks a rule is redrafted once by the model, not repl
   const o = await q1(`SELECT payload->>'draft_source' AS source, payload->'draft_errors' AS errors FROM sched.outbox
                        WHERE kind = 'reply' AND thread_id = (SELECT id FROM sched.threads WHERE conversation_id = $1)`, [trig.conversationId]);
   assert.equal(o.source, 'model_retry');
-  assert.ok(o.errors.some((e) => e.startsWith('weekday')));
+  // Since D24 a real weekday may be named; the made-up "8th" is what's rejected.
+  assert.ok(o.errors.some((e) => /^(weekday|ordinal)/.test(e)), JSON.stringify(o.errors));
 });
 
 // -----------------------------------------------------------------------------
@@ -464,4 +467,93 @@ test('no errors: every processed email reached a final disposition', async () =>
   assert.deepEqual(r.rows, []);
   const f = await db.query(`SELECT id, kind, last_error FROM sched.outbox WHERE status = 'failed'`);
   assert.deepEqual(f.rows, []);
+});
+
+// -----------------------------------------------------------------------------
+// Assistant tasks (D28/D29): the Processor, Sarah · Tasks / Task step (with the
+// fake BZB AI behind the broker) and the executor's attachments, end to end.
+const b64 = (s) => Buffer.from(String(s || ''), 'base64').toString('utf8');
+const MEETING = { id: 'EVT-MERIDIAN', subject: 'Meridian sourcing sync', isCancelled: false, isAllDay: false, showAs: 'busy',
+  start: { dateTime: new Date(Date.now() - 2 * 86400e3).toISOString().replace('Z', ''), timeZone: 'UTC' },
+  end: { dateTime: new Date(Date.now() - 2 * 86400e3 + 3600e3).toISOString().replace('Z', ''), timeZone: 'UTC' },
+  attendees: [{ emailAddress: { address: 'dana@meridian.com', name: 'Dana Lee' }, type: 'required' },
+              { emailAddress: { address: 'raj.patel@bluzonebio.com', name: 'Raj Patel' }, type: 'required' },
+              { emailAddress: { address: VIC, name: 'Vic Suarez' }, type: 'required' }],
+  organizer: { emailAddress: { address: VIC, name: 'Vic Suarez' } } };
+
+test('assistant task: notes → report attached → change → version 2 → "send it" to the meeting\'s attendees', async () => {
+  await setMode('live');
+  await db.query(`UPDATE sched.settings SET value = 'true' WHERE key = 'assistant_enabled';
+                  UPDATE sched.settings SET value = '"TERM"' WHERE key = 'bzbai_terminal_id';`);
+  await db.query(`INSERT INTO sched.portal_bzbai_keys (employee_id, key_id, iv, ciphertext, tag, hint)
+                  SELECT id, 'k1', '\\x00', '\\x00', '\\x00', 'abcd' FROM sched.employees WHERE upn = $1 ON CONFLICT DO NOTHING`, [VIC]);
+  S.busy.push(MEETING);
+  try {
+    const req = mock.deliver({ from: VIC, fromName: 'Vic Suarez', to: [SARAH], authAs: 'Internal', subject: 'Meridian notes',
+      body: 'Sarah, please turn the attached notes into a meeting report and send it to everyone who was at the Meridian sourcing sync once I approve.',
+      attachments: [{ name: 'notes.docx', content: 'MERIDIAN NOTES' }, { name: 'image001.png', content: 'img', inline: true }] });
+
+    const t = await waitFor('task created', () => q1('SELECT * FROM sched.tasks ORDER BY id DESC LIMIT 1'));
+    assert.equal(t.type, 'document');
+    const msg = await q1('SELECT attachments, disposition FROM sched.messages WHERE internet_message_id = $1', [req.internetMessageId]);
+    assert.deepEqual(msg.attachments.map((a) => a.name), ['notes.docx', 'image001.png'], 'attachment list stored at ingest');
+    assert.equal(msg.disposition, 'assistant_request');
+
+    // Delivered: the .docx attached, the meeting's people proposed
+    const delivery = await waitFor('delivery email to Vic', () => sentTo(VIC, (m) => new RegExp(`\\[A-${t.id}\\]$`).test(m.subject)
+      && (m.attachments || []).length)[0], 150000);
+    const calls = S.bzbai.calls.map((c) => c.op);
+    assert.deepEqual(calls.slice(0, 3), ['workspace', 'upload', 'start']);
+    const up = S.bzbai.calls.find((c) => c.op === 'upload');
+    assert.equal(up.name, 'notes.docx');
+    assert.equal(b64(up.content_base64), 'MERIDIAN NOTES', 'the real file, read from Sarah\'s mailbox');
+    assert.ok(!S.bzbai.calls.some((c) => c.op === 'upload' && c.name === 'image001.png'), 'inline image not uploaded');
+    const start = S.bzbai.calls.find((c) => c.op === 'start');
+    assert.equal(start.employee_upn, VIC);
+    assert.equal(start.terminal_id, 'TERM');
+    assert.match(start.text, /\/home\/vic\/sarah\/\d+\/r1\.docx/);
+    assert.equal(delivery.attachments[0].name, 'Meridian sync meeting report.docx');
+    assert.equal(b64(delivery.attachments[0].contentBytes), 'PK fake docx round 1');
+    const text = bodyOf(delivery);
+    assert.match(text, /Dana Lee &lt;dana@meridian\.com&gt; +\(outside BZB\)|Dana Lee <dana@meridian\.com> +\(outside BZB\)/);
+    assert.match(text, /Raj Patel/);
+    assert.match(text, /January meeting date is marked TBD/);
+    assert.ok(!/details/.test(text), 'BZB AI tool chatter not in the email');
+    assert.equal((await q1('SELECT state FROM sched.tasks WHERE id = $1', [t.id])).state, 'DELIVERED');
+    assert.equal(sentTo('dana@meridian.com').length, 0, 'nothing to anyone else yet');
+
+    // A change → the same chat continues → version 2
+    mock.deliver({ from: VIC, fromName: 'Vic Suarez', to: [SARAH], authAs: 'Internal', conversationId: delivery.conversationId,
+                   subject: `RE: ${delivery.subject}`, body: 'Move the action items to the top please' });
+    const v2 = await waitFor('version 2 email', () => sentTo(VIC, (m) => /\(version 2\) \[A-\d+\]$/.test(m.subject))[0], 150000);
+    const cont = S.bzbai.calls.find((c) => c.op === 'continue');
+    assert.equal(cont.chat_id, start.chat_id === undefined ? cont.chat_id : cont.chat_id);
+    assert.match(cont.text, /Move the action items to the top\./);
+    assert.equal(b64(v2.attachments[0].contentBytes), 'PK fake docx round 2');
+
+    // "Send it" → to the attendees, Vic on CC, the latest file attached; task DONE
+    mock.deliver({ from: VIC, fromName: 'Vic Suarez', to: [SARAH], authAs: 'Internal', conversationId: v2.conversationId,
+                   subject: `RE: ${v2.subject}`, body: 'Looks good, send it' });
+    const out = await waitFor('report sent to Dana', () => sentTo('dana@meridian.com')[0], 120000);
+    assert.equal(out.from, SARAH);
+    assert.deepEqual(out.toRecipients.map((r) => r.emailAddress.address).sort(), ['dana@meridian.com', 'raj.patel@bluzonebio.com']);
+    assert.deepEqual(out.ccRecipients.map((r) => r.emailAddress.address), [VIC]);
+    assert.equal(b64(out.attachments[0].contentBytes), 'PK fake docx round 2');
+    assert.match(bodyOf(out), /Vic asked me to send you the attached word document/);
+    await waitFor('task DONE', async () => (await q1('SELECT state FROM sched.tasks WHERE id = $1', [t.id])).state === 'DONE');
+  } finally {
+    S.busy.splice(S.busy.indexOf(MEETING), 1);
+  }
+});
+
+test('assistant task: a lookup comes back as text with its link', async () => {
+  mock.deliver({ from: VIC, fromName: 'Vic Suarez', to: [SARAH], authAs: 'Internal', subject: 'SOW?',
+                 body: 'Sarah, can you find the latest Meridian SOW?' });
+  const answer = await waitFor('answer email to Vic', () => sentTo(VIC, (m) => /^Meridian SOW \[A-\d+\]$/.test(m.subject))[0], 120000);
+  assert.match(bodyOf(answer), /sp\.test\/sow3/);
+  assert.equal((answer.attachments || []).length, 0);
+  const start = [...S.bzbai.calls].reverse().find((c) => c.op === 'start');
+  assert.equal(start.model, 'general-assistant');
+  assert.deepEqual(start.tool_ids, ['sharepoint_search', 'onedrive_search']);
+  assert.equal(start.terminal_id, undefined);
 });

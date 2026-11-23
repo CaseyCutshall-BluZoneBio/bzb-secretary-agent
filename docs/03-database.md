@@ -55,7 +55,7 @@ docker compose exec -T db psql -U sched_agent -d sched_agent -c "SELECT version 
 docker compose exec -T db psql -v ON_ERROR_STOP=1 -U sched_agent -d sched_agent < /opt/bzb-ai/sarah/db/004_portal.sql
 ```
 
-`006_thread_history.sql` (the conversation for the model) and `005_reschedule.sql` (rescheduling) are also idempotent. Apply them in order: `docker compose exec -T db psql -v ON_ERROR_STOP=1 -U sched_agent -d sched_agent < /opt/bzb-ai/sarah/db/005_reschedule.sql`, then the same with `006_thread_history.sql`, `007_group_meetings.sql` (group meetings: who must agree, and what each person said) and `008_signature_title.sql` (signatures say "Executive Assistant to …").
+`006_thread_history.sql` (the conversation for the model) and `005_reschedule.sql` (rescheduling) are also idempotent. Apply them in order: `docker compose exec -T db psql -v ON_ERROR_STOP=1 -U sched_agent -d sched_agent < /opt/bzb-ai/sarah/db/005_reschedule.sql`, then the same with `006_thread_history.sql`, `007_group_meetings.sql` (group meetings: who must agree, and what each person said) and `008_signature_title.sql` (signatures say "Executive Assistant to …") and `009_assistant_tasks.sql` (assistant tasks, D28/D29; idempotent; adds the settings below with `assistant_enabled` **off**).
 
 `004_portal.sql` is idempotent (safe to run twice). It leaves existing rows working exactly as before: Vic keeps `calendar_auth = 'app'`. It also revokes `PUBLIC`'s default `EXECUTE` on every `sched` function. n8n connects as the owner, `sched_agent`, so it's unaffected; the portal role can only run `portal_*`.
 
@@ -97,6 +97,15 @@ INSERT INTO sched.settings (key, value, note) VALUES ('max_horizon_days', '90', 
 | `llm_free_dates` | `true` (unset) | The model may name days and times in its wording, checked against the real options. `false` = the old strict rule: placeholders only |
 | `require_internal_auth` | `true` | Only act on employee emails stamped `AuthAs: Internal`. Read `docs/05-rollout.md` §2 before changing |
 | `n8n_base_url` | — | Tailnet URL for review links, e.g. `http://bzb-ai-1:5678` |
+| `assistant_enabled` | `false` | Employees with a BZB AI key in the portal can email Sarah assistant requests (D28) |
+| `assistant_task_types` | 8 types | Request type → BZB AI `model`, `tools`, `terminal`, `output` (`file` + `ext` / `text` / `action`) and the `instruction` added to the request (`{dir}`, `{round}` are filled in) |
+| `bzbai_terminal_id` | `""` | The Open WebUI terminal for document work (the `bzb-docs-and-decks` model's terminal) |
+| `bzbai_deadline_min` | 30 | One BZB AI run longer than this is stopped and handed back |
+| `bzbai_ack_after_min` | 5 | Not done after this long: one "working on it" email |
+| `bzbai_max_self_rounds` | 1 | Fix-up turns Sarah may ask for after her own check |
+| `assistant_self_review` | `true` (unset) | Sarah's own check of a result before delivery |
+| `task_idle_close_days` | 7 | A delivered task with no reply closes after this |
+| `task_max_attachment_mb` | 20 | Total attachments passed to BZB AI per request |
 | `max_rounds` | 4 | Offer rounds before handing to Vic |
 | `client_followup_after_hours` | 72 | Client silence before the one follow-up |
 | `stall_after_followup_hours` | 72 | Silence after the follow-up before `STALLED` |

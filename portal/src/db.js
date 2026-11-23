@@ -29,6 +29,13 @@ function createDb(pool) {
     sessionCreate: (hash, id, csrf, ttl) => one('SELECT sched.portal_session_create($1, $2, $3, $4) AS v', [hash, id, csrf, ttl]),
     sessionGet: (hash) => one('SELECT sched.portal_session_get($1) AS v', [hash]),
     sessionDelete: (hash) => one('SELECT sched.portal_session_delete($1) AS v', [hash]),
+    // BZB AI key (db/009_assistant_tasks.sql). Get returns the ciphertext; info never does.
+    bzbaiKeyGet: (id) => one('SELECT sched.portal_bzbai_key_get($1) AS v', [id]),
+    bzbaiKeyInfo: (id) => one('SELECT sched.portal_bzbai_key_info($1) AS v', [id]),
+    bzbaiKeyPut: (id, rec) => one('SELECT sched.portal_bzbai_key_put($1, $2::jsonb) AS v', [id, json(rec)]),
+    bzbaiKeyDelete: (id) => one('SELECT sched.portal_bzbai_key_delete($1) AS v', [id]),
+    bzbaiKeyIds: async () => (await pool.query('SELECT sched.portal_bzbai_key_ids() AS v')).rows.map((r) => r.v),
+    bzbaiKeyStatus: (id, error) => one('SELECT sched.portal_bzbai_key_status($1, $2) AS v', [id, error]),
   };
 }
 

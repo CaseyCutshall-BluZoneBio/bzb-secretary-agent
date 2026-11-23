@@ -18,6 +18,11 @@ const FLASH = {
   consent_missing: ['warn', 'Microsoft didn\'t grant calendar access. Try again; if it keeps happening, ask your admin to approve Sarah for the organization.'],
   connect_failed: ['warn', 'Connecting your calendar didn\'t work. Try again in a minute.'],
   wrong_account: ['warn', 'You connected a different Microsoft account than the one you\'re signed in with. Sign out and use one account.'],
+  bzbai_saved: ['ok', 'BZB AI key saved and working. You can now email Sarah requests.'],
+  bzbai_ok: ['ok', 'Your BZB AI key works.'],
+  bzbai_bad: ['warn', 'BZB AI didn\'t accept your saved key. Paste a current one below.'],
+  bzbai_unreachable: ['warn', 'Couldn\'t reach BZB AI just now. Try again in a minute.'],
+  bzbai_removed: ['ok', 'BZB AI key removed. Sarah can no longer do requests for you until you add one again.'],
 };
 
 function layout({ title, emp, csrf, admin = false, body, flash, mode }) {
@@ -27,7 +32,7 @@ function layout({ title, emp, csrf, admin = false, body, flash, mode }) {
     flashHtml = `<p class="flash ${kind}" role="status">${h(text.replace('%MODE%', mode || ''))}</p>`;
   }
   const nav = emp ? `<nav aria-label="Main">
-      <a href="/">Home</a><a href="/settings">Settings</a><a href="/threads">My threads</a><a href="/help">How to use Sarah</a>${admin ? '<a href="/admin">Admin</a>' : ''}
+      <a href="/">Home</a><a href="/settings">Settings</a><a href="/bzb-ai">BZB AI</a><a href="/threads">My threads</a><a href="/help">How to use Sarah</a>${admin ? '<a href="/admin">Admin</a>' : ''}
       <form method="post" action="/logout" class="inline"><input type="hidden" name="csrf" value="${h(csrf)}"><button class="link">Sign out</button></form>
     </nav>` : '';
   return `<!doctype html>
@@ -65,7 +70,14 @@ function loginPage({ error } = {}) {
 </section>` });
 }
 
-function statusRows(emp, mode) {
+function bzbaiRow(info) {
+  if (info === undefined) return '';
+  if (!info) return '<dt>BZB AI</dt><dd><span class="pill warn">Set up</span> <a href="/bzb-ai">Add your BZB AI key</a> so Sarah can write reports and find documents for you.</dd>';
+  if (info.last_error) return '<dt>BZB AI</dt><dd><span class="pill bad">Action needed</span> BZB AI stopped accepting your key. <a href="/bzb-ai">Add a new one</a>.</dd>';
+  return '<dt>BZB AI</dt><dd><span class="pill ok">OK</span> Connected. Email Sarah requests like <q>turn these notes into a report</q>.</dd>';
+}
+
+function statusRows(emp, mode, bzbai) {
   let cal;
   if (emp.calendar_auth === 'app') cal = ['ok', 'Connected by your admin (legacy setup). Connect it yourself to keep using Sarah after the switch-over.'];
   else if (!emp.calendar_connected_at) cal = ['warn', 'Not connected yet. Connect it to start using Sarah.'];
@@ -74,16 +86,17 @@ function statusRows(emp, mode) {
   return `<dl class="status">
     <dt>Calendar</dt><dd><span class="pill ${cal[0]}">${h(cal[0] === 'ok' ? 'OK' : cal[0] === 'warn' ? 'Set up' : 'Action needed')}</span> ${h(cal[1])}</dd>
     <dt>Sarah for you</dt><dd>${emp.paused ? '<span class="pill warn">Paused</span> She ignores new requests from you.' : '<span class="pill ok">On</span> CC her to start.'}</dd>
+    ${bzbaiRow(bzbai)}
     <dt>Sarah overall</dt><dd><span class="pill ${mode === 'live' ? 'ok' : 'warn'}">${h(mode)}</span> ${mode === 'live' ? 'Running.' : mode === 'shadow' ? 'Running, with your admin reviewing emails to clients before they go out.' : 'Not sending anything right now.'}</dd>
   </dl>`;
 }
 
-function homePage({ emp, csrf, admin, mode, flash }) {
+function homePage({ emp, csrf, admin, mode, flash, bzbai }) {
   const needsConnect = emp.calendar_auth !== 'delegated' || !emp.calendar_connected_at || emp.needs_reconnect;
   return layout({ title: 'Home', emp, csrf, admin, flash, mode, body: `
 <section class="card">
   <h1>Hi ${h(emp.first_name)}</h1>
-  ${statusRows(emp, mode)}
+  ${statusRows(emp, mode, bzbai)}
   <div class="actions">
     ${needsConnect ? '<a class="button primary" href="/connect">Connect your calendar</a>' : ''}
     <a class="button" href="/settings">Settings</a>
@@ -179,6 +192,38 @@ function settingsPage({ emp, csrf, admin, mode, flash, values, errors }) {
 </section>` });
 }
 
+function bzbaiPage({ emp, csrf, admin, mode, flash, info, configured, error }) {
+  const fmt = (iso) => (iso ? new Date(iso).toISOString().slice(0, 10) : '');
+  const current = info
+    ? `<p>Key on file: <b>ends …${h(info.hint)}</b>, saved ${h(fmt(info.updated_at || info.set_at))}.
+       ${info.last_error ? `<span class="pill bad">Not working</span> ${h(info.last_error)}` : info.last_ok_at ? `<span class="pill ok">Working</span> last used ${h(fmt(info.last_ok_at))}` : ''}</p>
+       <div class="actions">
+         <form method="post" action="/bzb-ai" class="inline"><input type="hidden" name="csrf" value="${h(csrf)}"><input type="hidden" name="action" value="test"><button>Test it</button></form>
+         <form method="post" action="/bzb-ai" class="inline"><input type="hidden" name="csrf" value="${h(csrf)}"><input type="hidden" name="action" value="remove"><button>Remove it</button></form>
+       </div>`
+    : '<p>No key saved yet.</p>';
+  return layout({ title: 'BZB AI', emp, csrf, admin, flash, mode, body: `
+<section class="card narrow">
+  <h1>BZB AI</h1>
+  <p>Sarah can do more than scheduling: email her <q>turn these notes into a report</q>, <q>make this a deck</q>, <q>find the latest Meridian SOW</q> or <q>draft a reply to Dana</q>, and she gets it done in <b>BZB AI</b> as you, with your tools and your SharePoint access, then sends you the result to check. Nothing goes to anyone else until you say so.</p>
+  ${configured ? '' : '<p class="flash warn" role="status">BZB AI isn\'t connected to Sarah yet. Ask your admin.</p>'}
+  ${current}
+  <h2>${info ? 'Replace the key' : 'Add your key'}</h2>
+  <ol>
+    <li>Open BZB AI, click your name → <b>Settings</b> → <b>Account</b> → <b>API keys</b>.</li>
+    <li>If a key is already shown, copy that one. BZB AI keeps one key per person: <b>creating a new one replaces the old one</b> and breaks anything still using it.</li>
+    <li>Otherwise create one, copy it, and paste it here.</li>
+  </ol>
+  <form method="post" action="/bzb-ai" autocomplete="off">
+    <input type="hidden" name="csrf" value="${h(csrf)}"><input type="hidden" name="action" value="save">
+    <label>BZB AI API key <input type="password" name="api_key" autocomplete="off" spellcheck="false" required ${error ? 'aria-describedby="api_key-err" aria-invalid="true"' : ''}></label>
+    ${error ? `<span class="err" id="api_key-err">${h(error)}</span>` : ''}
+    <p class="hint">Stored encrypted. Sarah uses it only to do what you ask her by email. Remove it here any time.</p>
+    <button class="primary" ${configured ? '' : 'disabled'}>Save key</button>
+  </form>
+</section>` });
+}
+
 function helpPage({ emp, csrf, admin, mode, sarahUpn }) {
   return layout({ title: 'How to use Sarah', emp, csrf, admin, mode, body: `
 <section class="card prose">
@@ -244,4 +289,4 @@ function errorPage({ emp, csrf, admin, mode, message }) {
   return layout({ title: 'Something went wrong', emp, csrf, admin, mode, body: `<section class="card narrow"><h1>Something went wrong</h1><p>${h(message)}</p><p><a href="/">Back to home</a></p></section>` });
 }
 
-module.exports = { h, layout, loginPage, homePage, connectPage, settingsPage, helpPage, threadsPage, adminPage, notFoundPage, errorPage, GENERIC_ERROR, FLASH };
+module.exports = { h, layout, loginPage, homePage, connectPage, settingsPage, bzbaiPage, helpPage, threadsPage, adminPage, notFoundPage, errorPage, GENERIC_ERROR, FLASH };
