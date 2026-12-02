@@ -89,7 +89,7 @@ SELECT id, round, name, role, octet_length(bytes) FROM sched.task_files WHERE ta
   - `assistant_no_key`: they got a "BZB AI key" email; they add it at the portal's `/bzb-ai` page.
   - `assistant_unclear`: she asked them to rephrase.
   - `ignored_not_scheduling`: `assistant_enabled` is off, or the classifier didn't see a request.
-- **A task is stuck in `WORKING`.** Look at `bzbai` (log, `polls`, `errors`). BZB AI's local model handles one request at a time, so a long chat can hold it. After `bzbai_deadline_min` the run is stopped and handed back on its own. The employee can find the chat in their own BZB AI history ("Sarah · <title>").
+- **A task is stuck in `WORKING`.** Look at `bzbai` (log, `polls`, `errors`). BZB AI's local model handles one request at a time, so a long chat can hold it. Sarah runs one task at a time (D30); others wait as `NEW` (or `WORKING` with no `message_id`) and are told they're next in line. After `bzbai_deadline_min` the run is stopped: a finished file is delivered, otherwise BZB AI gets a wrap-up turn (`bzbai.wrapup`), and only then is the task handed back. If one run looks stuck and blocks the queue, look at the chat in BZB AI; setting `deadline_at` to now makes the next pass stop it. The employee can find the chat in their own BZB AI history ("Sarah · <title>").
 - **`NEEDS_HUMAN`:** the reason is in `needs_human_reason`, and the employee got a "Needs you" email. A reply with changes restarts it.
 - **"BZB AI didn't accept your key":** the employee replaced or deleted their key in BZB AI (one key per person; a new one replaces the old). They save the current one at `/bzb-ai`.
 - **`[Sarah] Task #n failed`:** the Task step workflow crashed three times on it. Open the n8n execution; the task is handed back.

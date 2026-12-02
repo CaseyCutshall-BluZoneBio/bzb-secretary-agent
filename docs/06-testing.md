@@ -22,7 +22,7 @@ Plain Node (≥ 20). No n8n, database, or network. `npm test` runs `test/unit/` 
 | `portal/test/web.test.js` | Over real HTTP, MSAL mocked: every route except `/login` redirects before sign-in; security headers on every response; spoofed `Host` / `X-Forwarded-*` ignored for redirects and the OAuth redirect URI; `__Host-` cookie names and attributes, other cookies ignored; PKCE/state/nonce; identical generic errors; connect stores encrypted tokens and prefill; CSRF and Origin checks; settings; pause; test email per mode; admin allowlist; offboarded sessions; rate limiting by socket address |
 | `portal/test/broker.test.js` | The broker is a separate listener the public server never routes; key auth; only four operations, on `/me`; Graph answers passed through; refresh-and-retry on 401; `NeedsReconnect` flags once with a code and no PII; account disabled → no employee email; an expired portal secret flags nobody; per-employee refresh serialization; daily keep-alive |
 
-## Database tests: `npm run test:db` (215 tests)
+## Database tests: `npm run test:db` (221 tests)
 
 ```bash
 PGHOST=127.0.0.1 PGPORT=5432 PGUSER=postgres npm run test:db

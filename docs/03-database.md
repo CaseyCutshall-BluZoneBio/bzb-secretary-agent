@@ -55,7 +55,7 @@ docker compose exec -T db psql -U sched_agent -d sched_agent -c "SELECT version 
 docker compose exec -T db psql -v ON_ERROR_STOP=1 -U sched_agent -d sched_agent < /opt/bzb-ai/sarah/db/004_portal.sql
 ```
 
-`006_thread_history.sql` (the conversation for the model) and `005_reschedule.sql` (rescheduling) are also idempotent. Apply them in order: `docker compose exec -T db psql -v ON_ERROR_STOP=1 -U sched_agent -d sched_agent < /opt/bzb-ai/sarah/db/005_reschedule.sql`, then the same with `006_thread_history.sql`, `007_group_meetings.sql` (group meetings: who must agree, and what each person said) and `008_signature_title.sql` (signatures say "Executive Assistant to …") and `009_assistant_tasks.sql` (assistant tasks, D28/D29; idempotent; adds the settings below with `assistant_enabled` **off**).
+`006_thread_history.sql` (the conversation for the model) and `005_reschedule.sql` (rescheduling) are also idempotent. Apply them in order: `docker compose exec -T db psql -v ON_ERROR_STOP=1 -U sched_agent -d sched_agent < /opt/bzb-ai/sarah/db/005_reschedule.sql`, then the same with `006_thread_history.sql`, `007_group_meetings.sql` (group meetings: who must agree, and what each person said) and `008_signature_title.sql` (signatures say "Executive Assistant to …") and `009_assistant_tasks.sql` (assistant tasks, D28/D29; idempotent; adds the settings below with `assistant_enabled` **off**), then `010_task_queue.sql` (one BZB AI run at a time; deadline 60 minutes plus a 15-minute wrap-up).
 
 `004_portal.sql` is idempotent (safe to run twice). It leaves existing rows working exactly as before: Vic keeps `calendar_auth = 'app'`. It also revokes `PUBLIC`'s default `EXECUTE` on every `sched` function. n8n connects as the owner, `sched_agent`, so it's unaffected; the portal role can only run `portal_*`.
 
@@ -100,8 +100,9 @@ INSERT INTO sched.settings (key, value, note) VALUES ('max_horizon_days', '90', 
 | `assistant_enabled` | `false` | Employees with a BZB AI key in the portal can email Sarah assistant requests (D28) |
 | `assistant_task_types` | 8 types | Request type → BZB AI `model`, `tools`, `terminal`, `output` (`file` + `ext` / `text` / `action`) and the `instruction` added to the request (`{dir}`, `{round}` are filled in) |
 | `bzbai_terminal_id` | `""` | The Open WebUI terminal for document work (the `bzb-docs-and-decks` model's terminal) |
-| `bzbai_deadline_min` | 20 | One BZB AI run longer than this is stopped and handed back |
-| `bzbai_ack_after_min` | 5 | Not done after this long: one "working on it" email |
+| `bzbai_deadline_min` | 60 | Minutes one BZB AI run may take. Then it's stopped: a file it already finished is delivered; otherwise it gets a wrap-up turn |
+| `bzbai_wrapup_min` | 15 | The wrap-up turn ("stop searching, write it from what you found"); if that runs out too, the task goes back to the employee |
+| `bzbai_ack_after_min` | 5 | Not done (or still waiting its turn) after this long: one "working on it" email |
 | `bzbai_max_self_rounds` | 1 | Fix-up turns Sarah may ask for after her own check |
 | `assistant_self_review` | `true` (unset) | Sarah's own check of a result before delivery |
 | `task_idle_close_days` | 7 | A delivered task with no reply closes after this |

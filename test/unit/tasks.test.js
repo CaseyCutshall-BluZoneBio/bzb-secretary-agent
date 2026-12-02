@@ -9,6 +9,8 @@ const { VIC, SETTINGS, llm } = require('./fixtures');
 const TYPES = {
   document: { label: 'Word document', model: 'bzb-docs-and-decks', tools: [], terminal: true, output: 'file', ext: ['docx'], source_ext: ['md'],
               instruction: 'Use the bzb-docx skill. Write the Markdown to {dir}/r{round}.md and build {dir}/r{round}.docx.' },
+  deck: { label: 'PowerPoint deck', model: 'bzb-docs-and-decks', tools: [], terminal: true, output: 'file', ext: ['pptx'], source_ext: ['md'],
+          instruction: 'Use the bzb-pptx skill. Write {dir}/r{round}.md and build {dir}/r{round}.pptx.' },
   spreadsheet: { label: 'Excel spreadsheet', model: 'general-assistant', tools: ['generate_xlsx_spreadsheets'], terminal: false, output: 'file', ext: ['xlsx'], source_ext: [],
                  instruction: 'Use the spreadsheet tool.' },
   find: { label: 'Find a document', model: 'general-assistant', tools: ['sharepoint_search'], terminal: false, output: 'text', instruction: 'Search.' },
@@ -91,6 +93,7 @@ test('start: workspace → meeting attendees → attachments copied in → BZB A
   assert.equal(s.unlock, true);
   assert.equal(s.bzbai.chat_id, 'CH1');
   assert.equal(s.bzbai.dir, '/home/b1/sarah/42');
+  assert.deepEqual(s.bzbai.inputs, ['notes.docx'], 'the employee\'s files are remembered, so they are never taken for results');
   assert.equal(s.deadline_at, '2026-11-23T15:30:00.000Z');
   assert.deepEqual(s.recipients, [
     { address: 'dana@meridian.com', name: 'Dana Lee', external: true },
@@ -113,7 +116,7 @@ test('start: people the employee named stay the proposal; the meeting doesn\'t o
 const RUNNING = { state: 'WORKING', bzbai: { chat_id: 'CH1', message_id: 'M1', task_id: 'TK1', dir: '/home/b1/sarah/42', started_at: '2026-11-23T14:58:00.000Z' },
                   deadline_at: '2026-11-23T15:28:00.000Z' };
 
-test('poll: still running → just released; after 5 minutes one "working on it" email; past the deadline → stopped and handed back', () => {
+test('poll: still running → just released; after 5 minutes one "working on it" email; past the deadline → stopped, write-up next', () => {
   const early = drive(claim(RUNNING, 'poll'), () => ({ done: false, content: '', steps: [] }));
   assert.equal(early.final.outbox.length, 0);
   assert.deepEqual(early.final.task.transitions, []);
@@ -128,10 +131,86 @@ test('poll: still running → just released; after 5 minutes one "working on it"
   assert.equal(acked.final.outbox.length, 0, 'only once');
 
   const late = drive({ ...claim(RUNNING, 'poll'), now: '2026-11-23T15:31:00.000Z' }, (call) => (op(call) === 'status' ? { done: false, steps: [] } : {}));
-  assert.deepEqual(late.rounds.map((r) => op(r[0])), ['status', 'stop']);
-  assert.deepEqual(late.final.task.transitions, ['NEEDS_HUMAN']);
-  assert.match(late.final.task.set.needs_human_reason, /didn't finish within 30 minutes/);
-  assert.equal(late.final.outbox[0].purpose, 'task_notice');
+  // Stopped; no file yet → no hand-back: the write-up turn goes next pass.
+  assert.deepEqual(late.rounds.map((r) => op(r[0])), ['status', 'stop', 'list']);
+  assert.deepEqual(late.final.task.transitions, []);
+  assert.equal(late.final.outbox.length, 0);
+  assert.equal(late.final.task.set.bzbai.wrapup_pending, true);
+  assert.equal(late.final.task.set.bzbai.message_id, null);
+});
+
+test('out of time: a file it finished before the stop is delivered, saying the search was cut short', () => {
+  const late = drive({ ...claim(RUNNING, 'poll'), now: '2026-11-23T15:31:00.000Z' }, (call) => {
+    switch (op(call)) {
+      case 'status': return { done: false, steps: [] };
+      case 'stop': return {};
+      case 'list': return { entries: [{ name: 'r1.docx', type: 'file', modified: Date.parse('2026-11-23T15:29:00Z') / 1000 }] };
+      case 'file': return { content_base64: 'UEs=', content_type: 'x' };
+      case 'store_file': return { id: 77 };
+      default: throw new Error(op(call));
+    }
+  });
+  assert.deepEqual(late.final.task.transitions, ['DELIVERED']);
+  assert.deepEqual(late.final.outbox[0].payload.attachments, [{ task_file_id: 77 }]);
+  assert.match(late.final.outbox[0].payload.body_text, /ran out of search time, so this is built from what it had found/);
+});
+
+test('out of time: the write-up turn continues the chat; if that runs out too, handed back with a useful email', () => {
+  const pending = { ...RUNNING, bzbai: { ...RUNNING.bzbai, message_id: null, task_id: null, wrapup_pending: true } };
+  const w = drive(claim(pending, 'poll'), () => ({ chat_id: 'CH1', message_id: 'M9', task_id: 'TK9' }));
+  assert.equal(op(w.rounds[0][0]), 'continue');
+  assert.match(w.rounds[0][0].body.text, /^Time is up\. Stop searching now/);
+  assert.match(w.rounds[0][0].body.text, /r1\.docx/);
+  assert.equal(w.final.task.set.bzbai.wrapup, true);
+  assert.equal(w.final.task.set.bzbai.wrapup_pending, false);
+  assert.equal(w.final.task.set.bzbai.started_at, RUNNING.bzbai.started_at, 'files from before the stop still count');
+  assert.equal(w.final.task.set.deadline_at, '2026-11-23T15:15:00.000Z', 'bzbai_wrapup_min (15)');
+
+  const wrapping = { ...RUNNING, bzbai: { ...RUNNING.bzbai, wrapup: true } };
+  const gone = drive({ ...claim(wrapping, 'poll'), now: '2026-11-23T15:45:00.000Z' }, (call) => (op(call) === 'list' ? { entries: [] } : { done: false, steps: [] }));
+  assert.deepEqual(gone.final.task.transitions, ['NEEDS_HUMAN']);
+  assert.match(gone.final.task.set.needs_human_reason, /worked on it for 47 minutes/);
+  const body = gone.final.outbox[0].payload.body_text;
+  assert.match(body, /I couldn't finish "Meridian sync – meeting report"\. BZB AI ran out of time/);
+  assert.match(body, /Nothing has been sent to anyone\. Reply TRY AGAIN/);
+  assert.match(body, /name the documents or publications to use, or attach them/);
+});
+
+test('queued behind another run: one "next in line" email, nothing started', () => {
+  const q = drive(claim({}, 'queued'), () => { throw new Error('no calls'); });
+  assert.equal(q.rounds.length, 0);
+  assert.equal(q.final.task.set.ack_sent, true);
+  assert.match(q.final.outbox[0].payload.body_text, /one request at a time[\s\S]*next in line/);
+  const again = drive(claim({ ack_sent_at: 'x' }, 'queued'), () => ({}));
+  assert.equal(again.final.outbox.length, 0);
+});
+
+test('two deliverables asked for (a deck and a one-page summary): both collected, checked and attached; inputs never are', () => {
+  const t = { ...RUNNING, type: 'deck', title: 'ATI briefing', round: 2,
+              bzbai: { ...RUNNING.bzbai, inputs: ['ati-report.pdf'] } };
+  const at = (m) => Date.parse(`2026-11-23T15:${m}:00Z`) / 1000;
+  const seen = {};
+  const { final, rounds } = drive(claim(t, 'poll'), (call) => {
+    switch (op(call)) {
+      case 'status': return { done: true, content: 'Rebuilt both with Vic\'s figure: `r2.pptx` (5 slides) and the 1-page `ati-exec-summary.docx` ("the', steps: [] };
+      case 'list': return { entries: [
+        { name: 'ati-report.pdf', type: 'file', modified: at(10) }, { name: 'r1.pptx', type: 'file', modified: at(13) },
+        { name: 'r1.md', type: 'file', modified: 100 }, { name: 'r2.md', type: 'file', modified: at(10) }, { name: 'r2.pptx', type: 'file', modified: at(11) },
+        { name: 'ati-exec-summary.md', type: 'file', modified: at(10) }, { name: 'ati-exec-summary.docx', type: 'file', modified: at(12) }] };
+      case 'file': return { content_base64: call.body.path.endsWith('.md') ? Buffer.from(`# ${call.body.path}`).toString('base64') : 'UEs=', content_type: 'x' };
+      case 'store_file': return { id: { 'ATI briefing.pptx': 1, 'ati-exec-summary.docx': 2 }[call.payload.name] || 9 };
+      case 'llm': seen.review = call.body.messages[1].content; return llm({ ok: true, problems: [], fix: null, notes: [] });
+      default: throw new Error(op(call));
+    }
+  });
+  assert.deepEqual(rounds[2].map((c) => c.body.path.split('/').pop()), ['r2.pptx', 'ati-exec-summary.docx', 'r2.md', 'ati-exec-summary.md']);
+  assert.match(seen.review, /Files made: ATI briefing\.pptx, ati-exec-summary\.docx/);
+  assert.match(seen.review, /### ATI briefing\.pptx[\s\S]*### ati-exec-summary\.docx/);
+  const mail = final.outbox[0].payload;
+  assert.deepEqual(mail.attachments, [{ task_file_id: 1 }, { task_file_id: 2 }]);
+  assert.match(mail.body_text, /^Hi Vic,\n\nHere's version 2 of ATI briefing \(attached\)\.\n\nAttached:/);
+  assert.match(mail.body_text, /Attached:\n {2}- ATI briefing\.pptx\n {2}- ati-exec-summary\.docx/);
+  assert.ok(!/BZB AI's note|r2\.pptx|"the/.test(mail.body_text), 'no raw BZB AI chatter');
 });
 
 const DONE_STATUS = { done: true, content: '<details type="tool_calls">…</details>\nBuilt the one-page report. The January date is marked TBD.', steps: [] };
@@ -172,8 +251,7 @@ test('done: the round\'s files are collected, stored, checked by Sarah, and deli
   assert.equal(mail.payload.subject, 'Meridian sync – meeting report [A-42]');
   const body = mail.payload.body_text;
   assert.match(body, /Here's the word document you asked for \(attached\)/);
-  assert.match(body, /BZB AI's note: Built the one-page report\. The January date is marked TBD\./);
-  assert.ok(!body.includes('<details'), 'tool chatter stripped');
+  assert.ok(!/BZB AI's note|<details/.test(body), 'no raw BZB AI chatter');
   assert.match(body, /Worth checking:\n {2}- The January meeting date is marked TBD\./);
   assert.match(body, /reply SEND IT and I'll send it to:\n {4}Dana Lee <dana@meridian\.com> {3}\(outside BZB\)/);
 });
@@ -187,10 +265,10 @@ test('Sarah\'s check finds a problem BZB AI can fix → one fix-up turn in the s
   assert.equal(final.task.set.self_rounds, 1);
   assert.equal(final.task.set.bzbai.message_id, 'M2');
   assert.equal(final.outbox.length, 0);
-  // already used the fix-up: delivered, with the problem as a note
+  // already used the fix-up: delivered, saying plainly what isn't right yet
   const again = finished({ self_rounds: 1 }, { ok: false, problems: ['No decisions section'], fix: 'Add a Decisions section.', notes: [] });
   assert.deepEqual(again.final.task.transitions, ['DELIVERED']);
-  assert.match(again.final.outbox[0].payload.body_text, /- No decisions section/);
+  assert.match(again.final.outbox[0].payload.body_text, /Not right yet:\n {2}- No decisions section\nReply FIX IT/);
 });
 
 test('an edit round: continue the chat with the change, round 2 file names; then delivered as version 2', () => {

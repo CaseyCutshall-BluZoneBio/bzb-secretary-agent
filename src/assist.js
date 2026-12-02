@@ -91,7 +91,7 @@ function taskReplyPrompt(ctx, { employee, task, message }) {
       proposed ? `You proposed sending it to: ${proposed}.` : 'No recipients proposed yet.',
       'Classify their reply:',
       '- send: they approve sending it to people ("looks good, send it", "send it to Dana and Raj", "yes").',
-      '- edit: they want changes to the result. instructions: every change, restated clearly.',
+      '- edit: they want changes to the result, or want you to try again or fix it ("try again", "fix it", "have another go"). instructions: every change, restated clearly ("Try again." if nothing more).',
       '- question: they ask you something about it. instructions: the question.',
       '- cancel: they no longer want it.',
       '- thanks: only an acknowledgement, nothing to do.',
@@ -240,11 +240,11 @@ function clarifyMail(ctx, employee, task) {
     'Reply with the changes you want, SEND IT (and to whom), or CANCEL.']);
 }
 
-function handBackMail(ctx, employee, task, why) {
+function handBackMail(ctx, employee, task, why, next = null) {
   return mail(ctx, employee, task, `Needs you: ${task.title}`, [
     `Hi ${employee.first_name},`, '',
-    `I've stopped on "${task.title}" and it's over to you.`,
-    `Why: ${why}`]);
+    `I couldn't finish "${task.title}". ${why}${/[.!?]$/.test(why) ? '' : '.'}`, '',
+    next || 'Nothing has been sent to anyone. Reply TRY AGAIN and I\'ll have another go, tell me what to change, or reply CANCEL.']);
 }
 
 function busyMail(ctx, employee, task) {

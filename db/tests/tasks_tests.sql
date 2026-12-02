@@ -264,5 +264,28 @@ SELECT pg_temp.ok('review reject: ok', (outbox_review((SELECT id FROM outbox WHE
 SELECT pg_temp.ok('review reject: task handed back', (SELECT state = 'NEEDS_HUMAN' AND needs_human_reason LIKE '%held back%' FROM tasks WHERE id = (SELECT id FROM rv)));
 SELECT pg_temp.ok('review: bad token still refused', NOT (outbox_review((SELECT id FROM outbox WHERE task_id = (SELECT id FROM rv)), 'nope', 'reject')->>'ok')::boolean);
 
+-- 010: one BZB AI run at a time, oldest first; a waiting task hears once that it's queued
+UPDATE tasks SET state = 'CANCELLED' WHERE state IN ('NEW', 'ASKING', 'WORKING', 'DELIVERED', 'CONFIRM_SEND', 'NEEDS_HUMAN');
+CREATE TEMP TABLE q AS SELECT (apply_plan(jsonb_build_object('task', jsonb_build_object('create', jsonb_build_object(
+  'employee_id', (SELECT emp FROM ids), 'type', 'document', 'title', 'Queue ' || g))))->>'task_id')::bigint AS id
+  FROM generate_series(1, 3) g;
+SELECT pg_temp.ok('queue: only the oldest starts', (SELECT array_agg(x->>'why') = ARRAY['start'] AND min((x->'task'->>'id')::bigint) = (SELECT min(id) FROM q)
+  FROM task_claim_due(10) x));
+UPDATE tasks SET state = 'WORKING', locked_until = NULL,
+       bzbai = '{"message_id":"M1","chat_id":"C1","done":false}' WHERE id = (SELECT min(id) FROM q);
+SELECT pg_temp.ok('queue: a run is going → only it is polled', (SELECT array_agg(x->>'why') = ARRAY['poll'] FROM task_claim_due(10) x));
+UPDATE tasks SET locked_until = NULL, created_at = now() - interval '10 minutes' WHERE id IN (SELECT id FROM q);
+SELECT pg_temp.ok('queue: waiting ones hear "queued" once their wait passes bzbai_ack_after_min',
+  (SELECT array_agg(x->>'why' ORDER BY (x->'task'->>'id')::bigint) = ARRAY['poll', 'queued', 'queued'] FROM task_claim_due(10) x));
+UPDATE tasks SET locked_until = NULL, bzbai = bzbai || '{"done":true}', state = 'DELIVERED' WHERE id = (SELECT min(id) FROM q);
+UPDATE tasks SET locked_until = NULL, ack_sent_at = now() WHERE id IN (SELECT id FROM q);  -- the "queued" emails went out
+SELECT pg_temp.ok('queue: run done → the next oldest starts', (SELECT array_agg(x->>'why') = ARRAY['start']
+  AND min((x->'task'->>'id')::bigint) = (SELECT min(id) + 1 FROM q) FROM task_claim_due(10) x));
+UPDATE tasks SET locked_until = NULL WHERE id IN (SELECT id FROM q);
+UPDATE tasks SET state = 'WORKING', bzbai = '{"message_id":null,"chat_id":"C1"}' WHERE id = (SELECT min(id) FROM q);
+SELECT pg_temp.ok('queue: an edit round waits its turn like a new task (oldest first)',
+  (SELECT array_agg(x->>'why') = ARRAY['poll'] AND min((x->'task'->>'id')::bigint) = (SELECT min(id) FROM q) FROM task_claim_due(10) x));
+SELECT pg_temp.ok('settings: deadline 60, wrap-up 15', setting_int('bzbai_deadline_min') = 60 AND setting_int('bzbai_wrapup_min') = 15);
+
 SELECT line FROM results ORDER BY n;
 ROLLBACK;
